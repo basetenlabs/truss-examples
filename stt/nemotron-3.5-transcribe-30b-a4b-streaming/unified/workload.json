@@ -11,10 +11,10 @@
         "datasets": [
           "pipecat"
         ],
-        "num_samples": 64,
+        "num_samples": 128,
         "concurrency_levels": [
           1,
-          32
+          128
         ],
         "warmup_request_count": 2,
         "protocol": "baseten_stt_unified",
@@ -29,10 +29,10 @@
         "datasets": [
           "pipecat"
         ],
-        "num_samples": 64,
+        "num_samples": 128,
         "concurrency_levels": [
           1,
-          32
+          128
         ],
         "warmup_request_count": 2,
         "protocol": "baseten_stt_unified",
@@ -49,7 +49,7 @@
         "datasets": [
           "pipecat"
         ],
-        "num_samples": 64,
+        "num_samples": 128,
         "concurrency_levels": [
           1,
           4,
@@ -94,7 +94,7 @@
   "baseline_status": "accepted",
   "bench": {
     "protocol": "baseten_stt_unified",
-    "capacity_concurrency": 32,
+    "capacity_concurrency": 128,
     "segmentation_modes": [
       "client_flush",
       "server_vad"
