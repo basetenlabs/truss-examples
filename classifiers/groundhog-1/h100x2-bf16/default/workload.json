@@ -9,6 +9,7 @@
   "reason": "Benchmark CI reads workloads for LLM and embedding presets, and for STT and TTS presets enrolled with preset_metadata.py --enroll-benchmark.",
   "bench": {
     "protocol": "systemone",
+    "tokenizer": "baselabs/groundhog-1",
     "capabilities": [
       "text"
     ],

@@ -8,7 +8,7 @@ using BEI v3. Generate text embedding vectors for semantic search, retrieval, an
 BEI v3 serves this model through the `bei:` configuration supported by
 **Truss 0.18.40 or newer**. Truss manages the native server command, no-build
 container, port `8080`, and `/health` probes. The generated recipe pins its NVIDIA image by digest:
-`baseten/bei:v3.0.1-81da98c1a120-nvidia@sha256:4983683b158cd8067858b8ec0aac3b68461e2d4cc3bb712455df0badfd7df4c4`.
+`baseten/bei:v3.0.2-6efed7534b00-nvidia@sha256:f9d715e38452b84f041ef6dc1ac0a261ed22d5af13abd6acacfae384bfb68fcf`.
 
 - Weights mounted at **`/models/all-minilm-l12-v2`** before startup.
 - CUDA compute dtype **`bfloat16`** (`BEI_DTYPE`).
@@ -478,7 +478,7 @@ weights:
   - openvino/**
   - rust_model.ot
 base_image:
-  image: baseten/bei:v3.0.1-81da98c1a120-nvidia@sha256:4983683b158cd8067858b8ec0aac3b68461e2d4cc3bb712455df0badfd7df4c4
+  image: baseten/bei:v3.0.2-6efed7534b00-nvidia@sha256:f9d715e38452b84f041ef6dc1ac0a261ed22d5af13abd6acacfae384bfb68fcf
 model_name: model:all-minilm-l12-v2 preset:throughput
 resources:
   instance_type: L4:4x16

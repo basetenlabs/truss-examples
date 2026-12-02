@@ -53,7 +53,7 @@ weights:
   - '*.bin'
   - onnx/**
 base_image:
-  image: baseten/bei:v3.0.1-81da98c1a120-nvidia@sha256:4983683b158cd8067858b8ec0aac3b68461e2d4cc3bb712455df0badfd7df4c4
+  image: baseten/bei:v3.0.2-6efed7534b00-nvidia@sha256:f9d715e38452b84f041ef6dc1ac0a261ed22d5af13abd6acacfae384bfb68fcf
 model_name: model:joey-1 preset:default
 resources:
   accelerator: H100:4
