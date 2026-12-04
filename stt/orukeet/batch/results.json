@@ -315,6 +315,75 @@
           ]
         }
       ]
+    },
+    {
+      "event": "published_run",
+      "measured_at": "2026-12-04T21:43:25.922232Z",
+      "run_id": "run-ac9bcd5621e7",
+      "config_digest": "8410b1d87edda76898f67fe75c20c3bcf028359a090a484b4cadbf5e2d17e4cb",
+      "bench_code_sha": "e23ebf010f970d53dfdf0259d95d04297c2f29d6",
+      "listing": "baseten/orukeet",
+      "deployment_id": "qr9xj90",
+      "hardware": {
+        "instance_type": "RTX-PRO-6000 - 1 RTX Pro 6000 GPU, 96GB VRAM",
+        "gpu_type": "RTX-PRO-6000",
+        "gpu_count": 1,
+        "replicas": 1
+      },
+      "cells": [
+        {
+          "bench": "data=pipecat",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 239.16512914001942,
+              "e2e_latency_p90_ms": 274.86918307840824,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 4.149826411777589,
+              "error_rate": 0.0,
+              "audio_rtf_x": 43.29
+            },
+            {
+              "concurrency": 32,
+              "scenario": "stt@c32",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 480.12195713818073,
+              "e2e_latency_p90_ms": 600.882476195693,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 58.90311893515365,
+              "error_rate": 0.0,
+              "audio_rtf_x": 614.95
+            }
+          ]
+        },
+        {
+          "bench": "quality",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "mu-bench-full:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.7929638305375044
+            },
+            {
+              "task": "pipecat:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.9758541392904073
+            }
+          ]
+        }
+      ]
     }
   ]
 }
