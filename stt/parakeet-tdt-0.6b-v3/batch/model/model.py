@@ -80,6 +80,171 @@ def _remove_stale_audio_tmp_dirs() -> None:
         shutil.rmtree(os.path.join(root, name), ignore_errors=True)
 
 
+# --- caller-audio safety ------------------------------------------------------------------------
+# An upload (or a fetched file) that is really a playlist (HLS #EXTM3U, ffconcat) makes ffmpeg and
+# libav open every URL inside it from inside the replica. Every decode of caller bytes pins the
+# demuxer list and allows only local protocols; the magic-byte check is defense in depth on top.
+# Rule: stt/.claude/baseten-voice-onboarding-ci-first/references/config-and-pr.md, "Decode caller
+# audio with a pinned format and local-only protocols".
+_AUDIO_FORMAT_WHITELIST = "wav,mp3,flac,ogg,mov,matroska,aac,amr,aiff,caf"
+_PLAYLIST_MARKERS = (b"#extm3u", b"#ext-x-", b"ffconcat")
+
+
+def _ffmpeg_input_args(protocol: str = "file") -> list:
+    """ffmpeg/ffprobe options that go before ``-i``: local reads and audio demuxers only."""
+    return ["-protocol_whitelist", protocol, "-format_whitelist", _AUDIO_FORMAT_WHITELIST]
+
+
+def _id3_tag_end(header: bytes, pos: int = 0) -> int:
+    """Offset just past the ID3v2 tag whose 10-byte header starts at ``pos``."""
+    if len(header) < 10 or any(b & 0x80 for b in header[6:10]):
+        raise ValueError("unsupported audio container")
+    end = pos + 10 + ((header[6] << 21) | (header[7] << 14) | (header[8] << 7) | header[9])
+    return end + 10 if header[5] & 0x10 else end  # footer present
+
+
+def _check_audio_magic(data: bytes) -> None:
+    """Raise ValueError unless ``data`` starts like a supported audio container.
+
+    Playlist markers anywhere in the first 64 KB are refused. ffmpeg skips a leading ID3v2 tag
+    before it probes, so after one only MPEG/ADTS frame sync or FLAC is accepted. The message
+    names the reason, never the content (ZDR).
+    """
+    lowered = bytes(data[:65536]).lower()
+    if any(marker in lowered for marker in _PLAYLIST_MARKERS):
+        raise ValueError("playlist input is not accepted")
+    head = bytes(data[:16])
+    if head[:3] == b"ID3":
+        # ffmpeg skips leading ID3v2 tags (stacked ones too) and zero padding before the audio,
+        # so what follows them must be MPEG/ADTS frame sync or FLAC.
+        pos = 0
+        while bytes(data[pos : pos + 3]) == b"ID3":
+            pos = _id3_tag_end(bytes(data[pos : pos + 10]), pos)
+        pad = bytes(data[pos : pos + (1 << 20)])
+        pos += len(pad) - len(pad.lstrip(b"\x00"))
+        after = bytes(data[pos : pos + 4])
+        if not ((len(after) > 1 and after[0] == 0xFF and after[1] & 0xE0 == 0xE0) or after == b"fLaC"):
+            raise ValueError("unsupported audio container")
+        return
+    known = (
+        (head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE")
+        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # MPEG audio / ADTS
+        or head[:4] in (b"fLaC", b"OggS", b"\x1aE\xdf\xa3", b"caff")  # FLAC, Ogg, Matroska/WebM, CAF
+        or head[4:8] == b"ftyp"  # MP4 / M4A / MOV
+        or (head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"))
+        or head[:5] == b"#!AMR"
+    )
+    if not known:
+        raise ValueError("unsupported audio container")
+
+
+# --- caller audio URLs ----------------------------------------------------------------------------
+# A caller's audio URL is fetched from inside the cluster, so only http(s) URLs whose host resolves
+# to public addresses are fetched, and redirects are not followed (rule:
+# config-and-pr.md, "Fetch caller audio URLs from public addresses only"). Errors name the
+# reason, never the URL (ZDR).
+
+
+def _is_public_ip(addr: str) -> bool:
+    import ipaddress
+
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+def _check_public_audio_url(url: str) -> str:
+    """Raise ValueError unless ``url`` is http(s) and its host resolves only to public addresses
+    (loopback, private, link-local and metadata addresses are refused); return the first one."""
+    import socket
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError("the audio URL is not a valid http(s) URL") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError("the audio URL (or a redirect) is not an http(s) URL")
+    try:
+        infos = socket.getaddrinfo(host, port or (443 if parts.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        raise ValueError("the audio URL's host does not resolve") from None
+    if not infos or not all(_is_public_ip(info[4][0]) for info in infos):
+        raise ValueError("the audio URL's host is not a public address")
+    return infos[0][4][0]
+
+
+def _resolve_public(host: str, port: int) -> str:
+    """Resolve ``host`` once; return its first address if every address is public, else raise."""
+    import socket
+
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        raise ValueError("the audio URL's host does not resolve") from None
+    if not infos or not all(_is_public_ip(info[4][0]) for info in infos):
+        raise ValueError("the audio URL's host is not a public address")
+    return infos[0][4][0]
+
+
+def _check_audio_url_hop(url: str) -> None:
+    """Refuse a non-http(s) URL or redirect hop, or a literal non-public IP. A hostname is checked
+    by the public-only transport when it connects."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError on a bad port
+    except ValueError:
+        raise ValueError("the audio URL is not a valid http(s) URL") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError("the audio URL (or a redirect) is not an http(s) URL")
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return
+    if not _is_public_ip(host):
+        raise ValueError("the audio URL's host is not a public address")
+
+
+def _refuse_cookies(client):
+    """Never store (so never send) cookies from caller audio hosts on a client shared by requests."""
+    import http.cookiejar
+
+    client.cookies.jar.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
+    return client
+
+
+def _public_only_transport(**kwargs):
+    """An httpx transport for caller audio URLs. It resolves each host once when it connects,
+    refuses it unless every address is public, and connects to that checked address. The request
+    keeps its URL, so the Host header, TLS SNI and certificate check, connection pooling and
+    cookies stay per hostname, and a later DNS answer (rebinding) is never used."""
+    import httpcore
+    import httpx
+
+    transport = httpx.HTTPTransport(**kwargs)
+    inner = transport._pool._network_backend  # httpx has no public hook for the network backend
+
+    class _PublicOnlyBackend(httpcore.NetworkBackend):
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            ip = _resolve_public(host, port)
+            return inner.connect_tcp(ip, port, timeout, local_address, socket_options)
+
+        def connect_unix_socket(self, *args, **kwargs):
+            raise ValueError("the audio URL is not an http(s) URL")
+
+        def sleep(self, seconds):
+            return inner.sleep(seconds)
+
+    transport._pool._network_backend = _PublicOnlyBackend()
+    return transport
+
+
 MODEL_DIR = os.environ.get("MODEL_DIR", "/models/parakeet-tdt-0.6b-v3")
 NEMO_CHECKPOINT = os.environ.get(
     "NEMO_CHECKPOINT", os.path.join(MODEL_DIR, "parakeet-tdt-0.6b-v3.nemo")
@@ -1116,7 +1281,9 @@ class Model:
                     featurizer.dither = 0.0
                 if hasattr(featurizer, "pad_to"):
                     featurizer.pad_to = 0
-        self._http = httpx.Client(timeout=60, follow_redirects=False)
+        self._http = _refuse_cookies(
+            httpx.Client(timeout=60, follow_redirects=False, transport=_public_only_transport())
+        )
         # ZDR: httpx logs every request URL (signed query included) at INFO.
         logging.getLogger("httpx").setLevel(logging.WARNING)
         logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -2049,6 +2216,7 @@ class Model:
         import numpy as np
         import soundfile as sf
 
+        _check_audio_magic(audio_bytes)
         try:
             waveform, sample_rate = sf.read(
                 io.BytesIO(audio_bytes), dtype="float32", always_2d=True
@@ -2082,6 +2250,7 @@ class Model:
                     "ffmpeg",
                     "-v",
                     "error",
+                    *_ffmpeg_input_args("file"),
                     "-i",
                     input_file.name,
                     "-ac",
@@ -2119,6 +2288,9 @@ class Model:
             import httpx  # loaded in load(); imported here for the except clause
 
             try:
+                # self._http uses _public_only_transport: the host is resolved once when it
+                # connects, and only a public address is connected to.
+                _check_audio_url_hop(request["audio_url"])
                 resp = self._http.get(request["audio_url"])
                 resp.raise_for_status()
             except httpx.HTTPError as exc:

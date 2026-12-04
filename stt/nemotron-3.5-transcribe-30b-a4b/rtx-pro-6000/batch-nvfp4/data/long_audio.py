@@ -67,6 +67,135 @@ class AudioInputError(ValueError):
     """The request's audio cannot be served (too long, too big, undecodable): HTTP 400."""
 
 
+# --- caller-audio safety ------------------------------------------------------------------------
+# An upload (or a fetched file) that is really a playlist (HLS #EXTM3U, ffconcat) makes ffmpeg and
+# libav open every URL inside it from inside the replica. Every decode of caller bytes pins the
+# demuxer list and allows only local protocols; the magic-byte check is defense in depth on top.
+# Rule: stt/.claude/baseten-voice-onboarding-ci-first/references/config-and-pr.md, "Decode caller
+# audio with a pinned format and local-only protocols".
+AUDIO_FORMAT_WHITELIST = "wav,mp3,flac,ogg,mov,matroska,aac,amr,aiff,caf"
+_PLAYLIST_MARKERS = (b"#extm3u", b"#ext-x-", b"ffconcat")
+
+
+#: ``av.open(..., options=PYAV_OPTIONS)``: the same restriction for PyAV.
+PYAV_OPTIONS = {"protocol_whitelist": "file,pipe", "format_whitelist": AUDIO_FORMAT_WHITELIST}
+
+
+def _id3_tag_end(header: bytes, pos: int = 0) -> int:
+    """Offset just past the ID3v2 tag whose 10-byte header starts at ``pos``."""
+    if len(header) < 10 or any(b & 0x80 for b in header[6:10]):
+        raise ValueError("unsupported audio container")
+    end = pos + 10 + ((header[6] << 21) | (header[7] << 14) | (header[8] << 7) | header[9])
+    return end + 10 if header[5] & 0x10 else end  # footer present
+
+
+def check_audio_magic(data: bytes, after_tag: bytes | None = None) -> None:
+    """Raise ValueError unless ``data`` starts like a supported audio container.
+
+    Playlist markers anywhere in the first 64 KB are refused. ffmpeg skips a leading ID3v2 tag
+    (stacked ones too) and zero padding before the audio, so after them only MPEG/ADTS frame sync
+    or FLAC is accepted. When ``data`` is only the head of a file, ``after_tag`` is the 4 bytes
+    after the tags and padding (check_audio_file_magic reads them from the file). The message
+    names the reason, never the content (ZDR).
+
+    This sniff is defense in depth: the gate is check_audio_file / check_audio_bytes, which also
+    opens the input with PyAV restricted to audio demuxers and local reads.
+    """
+    lowered = bytes(data[:65536]).lower()
+    if any(marker in lowered for marker in _PLAYLIST_MARKERS):
+        raise ValueError("playlist input is not accepted")
+    head = bytes(data[:16])
+    if head[:3] == b"ID3":
+        if after_tag is not None:
+            after = bytes(after_tag)
+        else:
+            pos = 0
+            while bytes(data[pos : pos + 3]) == b"ID3":
+                pos = _id3_tag_end(bytes(data[pos : pos + 10]), pos)
+            pad = bytes(data[pos : pos + (1 << 20)])
+            pos += len(pad) - len(pad.lstrip(b"\x00"))
+            after = bytes(data[pos : pos + 4])
+        if not ((len(after) > 1 and after[0] == 0xFF and after[1] & 0xE0 == 0xE0) or after == b"fLaC"):
+            raise ValueError("unsupported audio container")
+        return
+    known = (
+        (head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE")
+        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # MPEG audio / ADTS
+        or head[:4] in (b"fLaC", b"OggS", b"\x1aE\xdf\xa3", b"caff")  # FLAC, Ogg, Matroska/WebM, CAF
+        or head[4:8] == b"ftyp"  # MP4 / M4A / MOV
+        or (head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"))
+        or head[:5] == b"#!AMR"
+    )
+    if not known:
+        raise ValueError("unsupported audio container")
+
+
+def check_audio_file_magic(path) -> None:
+    with open(path, "rb") as f:
+        head = f.read(65536)
+        after = None
+        if head[:3] == b"ID3":  # the tags (embedded artwork) can run past the head: walk the file
+            pos = 0
+            f.seek(0)
+            while (header := f.read(10))[:3] == b"ID3":
+                pos = _id3_tag_end(header, pos)
+                f.seek(pos)
+            f.seek(pos)
+            while (chunk := f.read(1 << 16)) and not chunk.strip(b"\x00"):
+                pos += len(chunk)
+            pos += len(chunk) - len(chunk.lstrip(b"\x00"))
+            f.seek(pos)
+            after = f.read(4)
+        check_audio_magic(head, after)
+
+
+def _container_duration(container) -> float | None:
+    """Header duration of an open container's first audio stream (else the container's); None
+    if the header has none. Read from metadata only, never by decoding."""
+    stream = container.streams.audio[0]
+    if stream.duration and stream.time_base:
+        return float(stream.duration * stream.time_base)
+    return container.duration / 1_000_000 if container.duration else None
+
+
+def _open_restricted(source) -> float | None:
+    """Open ``source`` (a path or a file object) with PyAV limited to audio demuxers and local
+    reads; raise AudioInputError unless it opens with an audio stream. Returns the header
+    duration from the same open (``_container_duration``), so callers need no second open."""
+    import av
+
+    try:
+        with av.open(source, options=PYAV_OPTIONS) as container:
+            if not container.streams.audio:
+                raise AudioInputError("No audio stream found.")
+            return _container_duration(container)
+    except av.error.FFmpegError:
+        raise AudioInputError("Audio is not accepted: unsupported audio container.") from None
+
+
+def check_audio_file(path) -> float | None:
+    """The gate for every file the proxy writes before anything (vLLM included) decodes it: the
+    magic-byte check, then a PyAV open restricted to audio demuxers and local reads. Both refusals
+    are AudioInputError (HTTP 400). Returns the header duration read by that same open (None if
+    the header has none), so the proxy does not open the file a second time for it."""
+    try:
+        check_audio_file_magic(path)
+    except ValueError as e:
+        raise AudioInputError(f"Audio is not accepted: {e}.") from None
+    return _open_restricted(str(path))
+
+
+def check_audio_bytes(data: bytes) -> None:
+    """check_audio_file for bytes held in memory (inline audio passed to vLLM untouched)."""
+    import io
+
+    try:
+        check_audio_magic(data)
+    except ValueError as e:
+        raise AudioInputError(f"Audio is not accepted: {e}.") from None
+    _open_restricted(io.BytesIO(data))
+
+
 @dataclass(frozen=True)
 class ChunkConfig:
     """Chunking limits, read from the environment by :meth:`from_env`."""
@@ -264,19 +393,15 @@ def _quietest(energy: np.ndarray, lo: int, hi: int, frame: int) -> int:
 
 
 def probe_duration(path: str | Path) -> float | None:
-    """Duration from container/stream metadata, without decoding; None if it has none."""
+    """Duration from container/stream metadata, without decoding; None if it has none.
+    The proxy takes it from ``check_audio_file`` instead (one open per request)."""
     import av
 
     try:
-        with av.open(str(path)) as container:
+        with av.open(str(path), options=PYAV_OPTIONS) as container:
             if not container.streams.audio:
                 raise AudioInputError("No audio stream found.")
-            stream = container.streams.audio[0]
-            if stream.duration and stream.time_base:
-                return float(stream.duration * stream.time_base)
-            if container.duration:
-                return container.duration / 1_000_000
-            return None
+            return _container_duration(container)
     except av.error.FFmpegError as e:
         raise AudioInputError(f"Invalid or corrupted audio data: {e}") from e
 
@@ -327,7 +452,7 @@ def decode_to_pcm(src: str | Path, raw_path: str | Path, max_seconds: float) -> 
         return [fr.to_ndarray()[0].astype(np.float32, copy=False) for fr in frames]
 
     try:
-        with av.open(str(src)) as container, open(raw_path, "wb") as fh:
+        with av.open(str(src), options=PYAV_OPTIONS) as container, open(raw_path, "wb") as fh:
             if not container.streams.audio:
                 raise AudioInputError("No audio stream found.")
             stream = container.streams.audio[0]

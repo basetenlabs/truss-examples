@@ -201,7 +201,7 @@ def test_chunked_chat_requests_identical_to_reference(m4a_plain, parallel, capsy
         s = replace(Settings(), upstream=u, chunk_s=60.0, cut_search_s=5.0, speaker_link="none",
                     prep_min_seg_s=60.0, prep_parallel=parallel, canonical_prompt=False,
                     max_tokens_per_s=None, max_model_len=32768)  # fmt: skip  (30673c1's settings)
-        px = TestServer(Proxy(s).app())
+        px = TestServer(Proxy(s, allow_private_audio_urls=True).app())
         await px.start_server()
         req = copy.deepcopy(body)
         req["messages"][0]["content"][1]["audio_url"]["url"] = u + "/clip.m4a"

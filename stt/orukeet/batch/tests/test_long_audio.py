@@ -473,6 +473,9 @@ def _fake_load_stack(monkeypatch, module):
         monkeypatch.setitem(sys.modules, name, stub)
     monkeypatch.setattr(module, "AUDIO_SAMPLE_RATE_HZ", 10)
     monkeypatch.setitem(module._TIMING_STATE, "serving", False)
+    # The audio-URL client's transport and cookie policy need the real httpx/httpcore.
+    monkeypatch.setattr(module, "_public_only_transport", lambda **kwargs: None)
+    monkeypatch.setattr(module, "_refuse_cookies", lambda client: client)
 
 
 class LoadableModel:

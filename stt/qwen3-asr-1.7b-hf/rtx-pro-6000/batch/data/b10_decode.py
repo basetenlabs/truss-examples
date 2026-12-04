@@ -8,6 +8,10 @@ decodes, downmixes and resamples in one call, so the per-frame Python loop of
 ``N x B10_DECODE_SEGMENT_TARGET_S`` are decoded as up to N parallel time ranges spliced on
 the sample grid.
 
+Every upload passes ``check_caller_audio`` first (magic bytes, then an FFmpeg open limited to
+audio demuxers and local reads), so a playlist (HLS, ffconcat) never reaches a decoder that could open
+the URLs inside it. ``patch.py`` runs the same check on the chat route and pins PyAV there.
+
 The duration and byte bounds mirror the vLLM originals so the same inputs are rejected
 with the same error class (``ValueError``).
 """
@@ -55,6 +59,208 @@ def _check_bounds(
                 f"{max_decode_bytes / 2**20:.0f} MiB limit. Set VLLM_MAX_AUDIO_DECODE_BYTES "
                 "to increase this limit."
             )
+
+
+# --- caller-audio safety ------------------------------------------------------------------------
+# An upload (or a fetched file) that is really a playlist (HLS #EXTM3U, ffconcat) makes ffmpeg and
+# libav open every URL inside it from inside the replica. Every decode of caller bytes pins the
+# demuxer list and allows only local protocols; the magic-byte check is defense in depth on top.
+# Rule: stt/.claude/baseten-voice-onboarding-ci-first/references/config-and-pr.md, "Decode caller
+# audio with a pinned format and local-only protocols".
+_AUDIO_FORMAT_WHITELIST = "wav,mp3,flac,ogg,mov,matroska,aac,amr,aiff,caf"
+_PLAYLIST_MARKERS = (b"#extm3u", b"#ext-x-", b"ffconcat")
+
+
+#: ``av.open(..., options=_PYAV_OPTIONS)``: audio demuxers and local reads only.
+_PYAV_OPTIONS = {"protocol_whitelist": "file,pipe", "format_whitelist": _AUDIO_FORMAT_WHITELIST}
+
+
+def _id3_tag_end(header: bytes, pos: int = 0) -> int:
+    """Offset just past the ID3v2 tag whose 10-byte header starts at ``pos``."""
+    if len(header) < 10 or any(b & 0x80 for b in header[6:10]):
+        raise ValueError("unsupported audio container")
+    end = pos + 10 + ((header[6] << 21) | (header[7] << 14) | (header[8] << 7) | header[9])
+    return end + 10 if header[5] & 0x10 else end  # footer present
+
+
+def _check_audio_magic(data: bytes) -> None:
+    """Raise ValueError unless ``data`` starts like a supported audio container.
+
+    Playlist markers anywhere in the first 64 KB are refused. ffmpeg skips a leading ID3v2 tag
+    before it probes, so after one only MPEG/ADTS frame sync or FLAC is accepted. The message
+    names the reason, never the content (ZDR).
+    """
+    lowered = bytes(data[:65536]).lower()
+    if any(marker in lowered for marker in _PLAYLIST_MARKERS):
+        raise ValueError("playlist input is not accepted")
+    head = bytes(data[:16])
+    if head[:3] == b"ID3":
+        # ffmpeg skips leading ID3v2 tags (stacked ones too) and zero padding before the audio,
+        # so what follows them must be MPEG/ADTS frame sync or FLAC.
+        pos = 0
+        while bytes(data[pos : pos + 3]) == b"ID3":
+            pos = _id3_tag_end(bytes(data[pos : pos + 10]), pos)
+        pad = bytes(data[pos : pos + (1 << 20)])
+        pos += len(pad) - len(pad.lstrip(b"\x00"))
+        after = bytes(data[pos : pos + 4])
+        if not ((len(after) > 1 and after[0] == 0xFF and after[1] & 0xE0 == 0xE0) or after == b"fLaC"):
+            raise ValueError("unsupported audio container")
+        return
+    known = (
+        (head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE")
+        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # MPEG audio / ADTS
+        or head[:4] in (b"fLaC", b"OggS", b"\x1aE\xdf\xa3", b"caff")  # FLAC, Ogg, Matroska/WebM, CAF
+        or head[4:8] == b"ftyp"  # MP4 / M4A / MOV
+        or (head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"))
+        or head[:5] == b"#!AMR"
+    )
+    if not known:
+        raise ValueError("unsupported audio container")
+
+
+#: The restricted open only needs the container's stream list, not codec parameters measured from
+#: packets: a 32-byte ``probesize`` stops ``avformat_find_stream_info`` right after the header.
+#: The demuxer is still chosen from _AUDIO_FORMAT_WHITELIST (that probe is bounded by
+#: ``formatprobesize``, not ``probesize``). Without it a WAV upload costs ~3 ms instead of ~0.2 ms.
+_PROBE_OPTIONS = {**_PYAV_OPTIONS, "probesize": "32"}
+
+# Uploads up to 4 MiB (~2 min of 16 kHz WAV) are copied into the memfd without releasing the GIL
+# (~0.3 ms per MiB); larger ones release it for the copy (one extra GIL hand-off, small next to
+# their decode).
+_PROBE_INLINE_WRITE_MAX = 4 << 20
+_AVMEDIA_TYPE_AUDIO = 1
+_MFD_CLOEXEC = 1
+
+
+class _AvformatProbe:
+    """The restricted open as direct libavformat calls that keep the GIL.
+
+    ``check_caller_audio`` runs on vLLM's stt-preprocess pool: 2 threads per API server, which
+    share the GIL with the server's busy asyncio loop. PyAV releases the GIL around every libav
+    call and takes it back for every read of a Python file object, about ten hand-offs per open,
+    and each one waits up to the 5 ms switch interval while the loop runs Python. Under load that
+    stretched a 3 ms check to ~70 ms and starved the 2-thread pool. Called through
+    ``ctypes.PyDLL`` the same libavformat that PyAV bundles never releases the GIL: the open costs
+    ~0.2 ms of held GIL and no hand-offs. It reads the bytes from a memfd through the ``file``
+    protocol, so no Python callback runs either. Same options, same whitelist, same verdict.
+    """
+
+    def __init__(self) -> None:
+        import ctypes
+        import glob
+
+        import av
+
+        # PyAV's own bundled libavformat/libavutil (already loaded by ``import av``); a PyAV built
+        # against system FFmpeg has no av.libs and keeps the PyAV path.
+        libs = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(av.__file__))), "av.libs")
+        fmt_paths = glob.glob(os.path.join(libs, "libavformat*.so*"))
+        util_paths = glob.glob(os.path.join(libs, "libavutil*.so*"))
+        if len(fmt_paths) != 1 or len(util_paths) != 1:
+            raise OSError(f"no single bundled libavformat/libavutil in {libs}")
+        vp, c_int = ctypes.c_void_p, ctypes.c_int
+        fmt, util, libc = ctypes.PyDLL(fmt_paths[0]), ctypes.PyDLL(util_paths[0]), ctypes.PyDLL(None)
+        fmt.avformat_open_input.argtypes = [ctypes.POINTER(vp), ctypes.c_char_p, vp, ctypes.POINTER(vp)]
+        fmt.avformat_find_stream_info.argtypes = [vp, vp]
+        fmt.av_find_best_stream.argtypes = [vp, c_int, c_int, c_int, vp, c_int]
+        fmt.avformat_close_input.argtypes = [ctypes.POINTER(vp)]
+        fmt.avformat_close_input.restype = None
+        util.av_dict_set.argtypes = [ctypes.POINTER(vp), ctypes.c_char_p, ctypes.c_char_p, c_int]
+        util.av_dict_free.argtypes = [ctypes.POINTER(vp)]
+        util.av_dict_free.restype = None
+        libc.memfd_create.argtypes = [ctypes.c_char_p, ctypes.c_uint]
+        libc.write.argtypes = [c_int, ctypes.c_char_p, ctypes.c_size_t]
+        libc.write.restype = ctypes.c_ssize_t
+        libc.close.argtypes = [c_int]
+        self._ctypes, self._fmt, self._util, self._libc = ctypes, fmt, util, libc
+        self._options = [(k.encode(), v.encode()) for k, v in _PROBE_OPTIONS.items()]
+
+    def _write_all(self, fd: int, data: bytes) -> None:
+        if len(data) > _PROBE_INLINE_WRITE_MAX:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+            return
+        done = 0
+        while done < len(data):
+            n = self._libc.write(fd, data[done:] if done else data, len(data) - done)
+            if n <= 0:
+                raise OSError("memfd write failed")
+            done += n
+
+    def refusal(self, data: bytes) -> str | None:
+        """None if the restricted open succeeds and finds an audio stream, else the reason."""
+        ctypes = self._ctypes
+        fd = self._libc.memfd_create(b"b10-caller-audio", _MFD_CLOEXEC)
+        if fd < 0:
+            raise OSError("memfd_create failed")
+        try:
+            self._write_all(fd, data)
+            opts, ctx = ctypes.c_void_p(), ctypes.c_void_p()
+            try:
+                for key, value in self._options:
+                    if self._util.av_dict_set(ctypes.byref(opts), key, value, 0) < 0:
+                        raise MemoryError("av_dict_set")
+                url = f"/proc/self/fd/{fd}".encode()
+                if self._fmt.avformat_open_input(ctypes.byref(ctx), url, None, ctypes.byref(opts)) < 0:
+                    return "unsupported audio container"
+                try:
+                    if self._fmt.avformat_find_stream_info(ctx, None) < 0:
+                        return "unsupported audio container"
+                    if self._fmt.av_find_best_stream(ctx, _AVMEDIA_TYPE_AUDIO, -1, -1, None, 0) < 0:
+                        return "No audio stream found."
+                    return None
+                finally:
+                    self._fmt.avformat_close_input(ctypes.byref(ctx))
+            finally:
+                self._util.av_dict_free(ctypes.byref(opts))
+        finally:
+            self._libc.close(fd)
+
+
+_probe: _AvformatProbe | None = None
+_probe_failed = False
+
+
+def _avformat_probe() -> _AvformatProbe | None:
+    """The ctypes probe, or None (PyAV fallback) when it cannot load here; logged once."""
+    global _probe, _probe_failed
+    if _probe is None and not _probe_failed:
+        try:
+            _probe = _AvformatProbe()
+            logger.info("[b10_decode] restricted open: bundled libavformat via ctypes (GIL held)")
+        except Exception as exc:  # noqa: BLE001 - any load problem: keep the PyAV open, same gate
+            _probe_failed = True
+            logger.warning("[b10_decode] restricted open: PyAV fallback (%s: %s)", type(exc).__name__, exc)
+    return _probe
+
+
+def _refusal_pyav(data: bytes) -> str | None:
+    import av
+
+    try:
+        with av.open(BytesIO(data), options=_PROBE_OPTIONS) as container:
+            return None if container.streams.audio else "No audio stream found."
+    except av.error.FFmpegError:
+        return "unsupported audio container"
+
+
+def check_caller_audio(data: bytes) -> None:
+    """Refuse caller bytes that are not a supported audio container, before any decoder runs.
+
+    torchcodec takes no demuxer list or protocol whitelist, so it decodes only bytes that pass
+    the magic-byte check and an FFmpeg open restricted to audio demuxers and local reads: their
+    container is one of _AUDIO_FORMAT_WHITELIST, never a playlist or a network demuxer, and it
+    has an audio stream. The open goes through ``_AvformatProbe`` (no GIL hand-offs) and falls
+    back to PyAV with the same options. Frames are never decoded here.
+    Raises ValueError (HTTP 400 in vLLM) naming the reason, never the content.
+    """
+    _check_audio_magic(data)
+    data = bytes(data)
+    probe = _avformat_probe()
+    reason = probe.refusal(data) if probe is not None else _refusal_pyav(data)
+    if reason is not None:
+        raise ValueError(reason)
 
 
 _SEGMENT_MAX = int(os.environ.get("B10_DECODE_SEGMENTS", "1"))
@@ -189,5 +395,7 @@ def load_audio_b10(
     assert sr is not None, "the transcription path always passes the model sample rate"
     if not mono:
         raise ValueError("b10_decode returns mono only; the transcription path is mono")
-    y = _decode_torchcodec(_read_bytes(path), int(sr), mono, max_duration_s, max_decode_bytes)
+    data = _read_bytes(path)
+    check_caller_audio(data)
+    y = _decode_torchcodec(data, int(sr), mono, max_duration_s, max_decode_bytes)
     return y, int(sr)

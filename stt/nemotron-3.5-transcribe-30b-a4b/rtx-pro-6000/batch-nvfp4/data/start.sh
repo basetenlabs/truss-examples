@@ -122,11 +122,15 @@ if [[ "${PROXY}" == "1" ]]; then
     VLLM_HOST=127.0.0.1
     VLLM_PORT=8001
     # The proxy hands vLLM each chunk (and each downloaded URL) as a file:// URL in CHUNK_DIR.
-    MEDIA_ARGS=(--allowed-local-media-path "${CHUNK_DIR}")
+    # vLLM never fetches an audio URL itself: the proxy downloads them (public hosts only).
+    # No host is allowed (.invalid never resolves).
+    MEDIA_ARGS=(--allowed-local-media-path "${CHUNK_DIR}" --allowed-media-domains audio-urls-disabled.invalid)
 else
     VLLM_HOST=0.0.0.0
     VLLM_PORT=8000
-    MEDIA_ARGS=()
+    # No proxy: vLLM serves the public port and would fetch any http(s) audio_url itself, with
+    # no address check. No host is allowed (.invalid never resolves): send audio inline.
+    MEDIA_ARGS=(--allowed-media-domains audio-urls-disabled.invalid)
 fi
 # NEMOTRON_PROXY_RETRY=1 (opt-in, default 0; chunk_proxy.py): the proxy retries the audio fetch
 # and each engine POST once on a dropped connection (ServerDisconnected HTTP 400s) and keeps

@@ -7,7 +7,10 @@ Refuses to run on any other vLLM version. Three edits, each a measured bottlenec
 
   multimodal/media/audio.py            ``load_audio`` decodes through ``b10_decode.py``
                                        (torchcodec in one native call, long files in
-                                       parallel ranges) instead of the PyAV per-frame loop
+                                       parallel ranges) instead of the PyAV per-frame loop;
+                                       every upload first passes ``check_caller_audio`` and
+                                       the chat route's PyAV open is pinned to audio demuxers
+                                       and local reads (no playlist can open URLs)
   model_executor/models/qwen3_asr.py   audio-encoder forward from ``b10_encoder.py``: the
                                        same kernels without the five GPU->CPU readbacks
                                        per batch that stalled the engine thread
@@ -89,11 +92,12 @@ def _install_decoder(root: str) -> None:
                 "    max_duration_s: float | None = None,\n"
                 "    max_decode_bytes: int | None = None,\n"
                 "):\n"
-                "    if sr is None:  # chat-route loaders keep the source rate: original path, unchanged\n"
+                "    from vllm.b10_decode import check_caller_audio, load_audio_b10\n\n"
+                "    if sr is None:  # chat-route loaders keep the source rate: original path, PyAV pinned below\n"
+                "        check_caller_audio(path.getvalue() if isinstance(path, BytesIO) else Path(path).read_bytes())\n"
                 "        return _load_audio_vllm(\n"
                 "            path, sr=sr, mono=mono, max_duration_s=max_duration_s, max_decode_bytes=max_decode_bytes\n"
                 "        )\n"
-                "    from vllm.b10_decode import load_audio_b10\n\n"
                 "    return load_audio_b10(\n"
                 "        path,\n"
                 "        sr=sr,\n"
@@ -102,7 +106,14 @@ def _install_decoder(root: str) -> None:
                 "        max_decode_bytes=max_decode_bytes,\n"
                 "    )\n\n\n"
                 "def _load_audio_vllm(\n    path: BytesIO | Path | str,\n",
-            )
+            ),
+            # The chat route's PyAV fallback: audio demuxers and local reads only, so a
+            # playlist cannot make it open URLs (b10_decode._PYAV_OPTIONS).
+            (
+                "        with av.open(path) as container:\n",
+                f"        from vllm.b10_decode import _PYAV_OPTIONS  # {MARKER}\n\n"
+                "        with av.open(path, options=_PYAV_OPTIONS) as container:\n",
+            ),
         ],
     )
 

@@ -15,12 +15,16 @@ echo "[start.sh] starting vllm serve"
 #   caller sets none. Non-speech audio with a forced language otherwise decodes
 #   until the context limit (minutes); 4096 tokens is far above any 30 s chunk's
 #   transcript and callers can still pass their own max_completion_tokens.
+# --allowed-media-domains: vLLM fetches http(s) audio_url parts of chat requests itself,
+#   with no address check. No host is allowed (.invalid never resolves), so chat audio
+#   must be sent inline; uploads to /v1/audio/transcriptions are unaffected.
 exec vllm serve "$BASETEN_MODEL_PATH" \
   --tensor-parallel-size 1 \
   --served-model-name Qwen/Qwen3-ASR-1.7B-hf \
   --gpu-memory-utilization 0.8 \
   --host 0.0.0.0 \
   --port 8000 \
+  --allowed-media-domains audio-urls-disabled.invalid \
   --load-format runai_streamer \
   --api-server-count 4 \
   --attention-backend FLASHINFER \

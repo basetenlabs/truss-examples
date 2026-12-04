@@ -25,6 +25,7 @@ from aiohttp.test_utils import TestClient, TestServer
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chunk_proxy  # noqa: E402
+import long_audio  # noqa: E402
 from long_audio import ChunkConfig  # noqa: E402
 from runaway import GuardConfig, token_budget  # noqa: E402
 from synth import read_words, word_audio, write_wav  # noqa: E402
@@ -72,6 +73,7 @@ class FakeEngine:
         app.router.add_post("/v1/chat/completions", self.chat)
         app.router.add_get("/health", self.health)
         app.router.add_get("/audio/{name}", self.audio)
+        app.router.add_get("/redirect", self.redirect)
         return app
 
     async def health(self, _request: web.Request) -> web.Response:
@@ -89,6 +91,10 @@ class FakeEngine:
             request.transport.close()
             return resp
         return web.Response(body=self.served[request.match_info["name"]])
+
+    async def redirect(self, request: web.Request) -> web.Response:
+        # No target: a redirect loop. The Location header is sent as given, malformed or not.
+        return web.Response(status=302, headers={"Location": request.query.get("to", "/redirect")})
 
     async def chat(self, request: web.Request) -> web.Response:
         raw = await request.read()
@@ -145,13 +151,15 @@ def _chat(url: str, **extra) -> dict:
 
 @pytest.fixture
 async def rig(tmp_path):
-    async def make(engine: FakeEngine, cfg: ChunkConfig = CFG, guard: GuardConfig | None = None, retry=False):
+    async def make(
+        engine: FakeEngine, cfg: ChunkConfig = CFG, guard: GuardConfig | None = None, retry=False, allow_private=True
+    ):
         eng_server = TestServer(engine.app())
         await eng_server.start_server()
         upstream = str(eng_server.make_url("")).rstrip("/")
         proxy = chunk_proxy.ChunkProxy(
             cfg, upstream, str(tmp_path / "work"), concurrent.futures.ThreadPoolExecutor(2), guard=guard,
-            retry_transient=retry,
+            retry_transient=retry, allow_private_audio_urls=allow_private,
         )
         client = TestClient(TestServer(proxy.app()))
         await client.start_server()
@@ -479,3 +487,190 @@ async def test_diagnostics_are_debug_only(rig, caplog):
         r = await client.post("/v1/chat/completions", json=_chat("data:audio/wav;base64," + base64.b64encode(_wav_bytes(audio)).decode()))
     assert r.status == 200 and int(r.headers["X-Audio-Chunks"]) > 1
     assert [rec for rec in caplog.records if rec.name == "chunk_proxy"] == []
+
+
+# --- audio URL destinations ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("addr, public", [
+    ("127.0.0.1", False), ("10.1.2.3", False), ("172.16.0.1", False), ("192.168.1.1", False),
+    ("169.254.169.254", False), ("100.64.0.1", False), ("0.0.0.0", False), ("::1", False),
+    ("fe80::1", False), ("fd00::1", False), ("::ffff:127.0.0.1", False), ("224.0.0.1", False),
+    ("52.218.128.1", True), ("2600:1f18::1", True),
+])
+def test_is_public(addr, public):
+    assert chunk_proxy._is_public(addr) is public
+
+
+async def test_resolver_refuses_a_host_with_a_private_address():
+    resolver = chunk_proxy._PublicOnlyResolver()
+    try:
+        with pytest.raises(chunk_proxy._BlockedAddress):
+            await resolver.resolve("localhost", 80)
+    finally:
+        await resolver.close()
+
+
+async def test_private_audio_url_is_refused(rig):
+    engine = FakeEngine()
+    client, upstream = await rig(engine, allow_private=False)
+    engine.served = {"a.wav": _wav_bytes(word_audio(n_words=5)[0])}
+    for url in (f"{upstream}/audio/a.wav", f"http://localhost:{upstream.rsplit(':', 1)[1]}/audio/a.wav",
+                "http://10.0.0.1/a.wav", "http://169.254.169.254/latest/meta-data"):
+        r = await client.post("/v1/chat/completions", json=_chat(url))
+        assert r.status == 400, url
+        assert "not a public address" in (await r.json())["error"]["message"]
+    r = await client.post("/v1/chat/completions", json=_chat("file:///etc/passwd"))
+    assert r.status == 400
+    assert engine.requests == []
+
+
+async def test_redirects_are_checked_hop_by_hop(rig, monkeypatch):
+    # Treat the test server's 127.0.0.1 as public so the first hop is fetched.
+    monkeypatch.setattr(chunk_proxy, "_is_public", lambda addr: addr == "127.0.0.1")
+    engine = FakeEngine()
+    client, upstream = await rig(engine, allow_private=False)
+    engine.served = {"a.wav": _wav_bytes(word_audio(n_words=5)[0])}
+    ok = await client.post("/v1/chat/completions", json=_chat(f"{upstream}/redirect?to={upstream}/audio/a.wav"))
+    assert ok.status == 200, await ok.text()
+    assert (await ok.json())["choices"][0]["message"]["content"] == _expected(5)
+    for to in ("http://169.254.169.254/latest/meta-data", "http://10.0.0.1/a.wav", "file:///etc/passwd"):
+        r = await client.post("/v1/chat/completions", json=_chat(f"{upstream}/redirect?to={to}"))
+        assert r.status == 400, to
+    loop = f"{upstream}/redirect"
+    r = await client.post("/v1/chat/completions", json=_chat(loop))
+    assert r.status == 400 and "redirected more than" in (await r.json())["error"]["message"]
+
+
+# --- caller audio that is really a playlist --------------------------------------------------
+
+HLS = b"#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:9/seg.aac\n#EXT-X-ENDLIST\n"
+PLAYLISTS = {
+    "hls": HLS,
+    "id3-hls": b"ID3\x04\x00\x00\x00\x00\x00\x00" + HLS,  # ffmpeg skips the ID3 tag before probing
+    "ffconcat": b"ffconcat version 1.0\nfile 'http://127.0.0.1:9/a.wav'\nfile 'file:///etc/passwd'\n",
+}
+
+
+@pytest.mark.parametrize("name", sorted(PLAYLISTS))
+async def test_playlist_upload_is_refused(rig, name):
+    engine = FakeEngine()
+    client, upstream = await rig(engine)
+    engine.served = {"p.m3u8": PLAYLISTS[name]}
+    for audio_ref in ("data:audio/wav;base64," + base64.b64encode(PLAYLISTS[name]).decode(), f"{upstream}/audio/p.m3u8"):
+        r = await client.post("/v1/chat/completions", json=_chat(audio_ref))
+        assert r.status == 400, await r.text()
+        assert "not accepted" in (await r.json())["error"]["message"]
+    assert engine.requests == []
+
+
+@pytest.mark.parametrize("name", sorted(PLAYLISTS))
+def test_restricted_decoder_refuses_a_playlist(tmp_path, name):
+    # The decode itself is restricted, not only the magic-byte check in front of it.
+    import av
+
+    path = tmp_path / "p.m3u8"
+    path.write_bytes(PLAYLISTS[name])
+    with pytest.raises((av.error.FFmpegError, ValueError)):
+        with av.open(str(path), options=long_audio.PYAV_OPTIONS) as container:
+            list(container.decode(audio=0))
+
+
+# --- Greptile review on #1744 ------------------------------------------------------------------
+
+
+def _id3(size: int) -> bytes:
+    """An ID3v2.4 tag of ``size`` payload bytes (zero padding, as embedded artwork pads out)."""
+    syncsafe = bytes([(size >> 21) & 0x7F, (size >> 14) & 0x7F, (size >> 7) & 0x7F, size & 0x7F])
+    return b"ID3\x04\x00\x00" + syncsafe + b"\x00" * size
+
+
+def _real_mp3(tmp_path) -> bytes:
+    import shutil
+    import subprocess
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg missing")
+    out = tmp_path / "a.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=1", "-id3v2_version", "0", str(out)], check=True)
+    return out.read_bytes()
+
+
+def test_mp3_with_an_id3_tag_larger_than_64_kb_is_accepted(tmp_path):
+    mp3 = _real_mp3(tmp_path)
+    big = _id3(200_000) + mp3
+    path = tmp_path / "big-tag.mp3"
+    path.write_bytes(big)
+    long_audio.check_audio_file(path)
+    assert chunk_proxy._inline_audio_refusal(base64.b64encode(big).decode()) is None
+    for size in (65_530, 65_531, 65_532, 65_533):  # the bytes after the tag straddle the 64 KB head
+        data = _id3(size) + mp3
+        edge = tmp_path / f"edge-{size}.mp3"
+        edge.write_bytes(data)
+        long_audio.check_audio_file(edge)
+        assert chunk_proxy._inline_audio_refusal(base64.b64encode(data).decode()) is None
+    import av
+
+    with av.open(str(tmp_path / "big-tag.mp3"), options=long_audio.PYAV_OPTIONS) as container:
+        assert sum(f.samples for f in container.decode(audio=0)) > 0
+
+
+def test_playlist_behind_an_id3_tag_larger_than_64_kb_is_refused(tmp_path):
+    data = _id3(200_000) + b"#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:9/seg.aac\n"
+    path = tmp_path / "big-tag.m3u8"
+    path.write_bytes(data)
+    with pytest.raises(long_audio.AudioInputError):
+        long_audio.check_audio_file(path)
+    assert chunk_proxy._inline_audio_refusal(base64.b64encode(data).decode()) is not None
+
+
+async def test_malformed_redirect_is_a_400(rig, monkeypatch):
+    monkeypatch.setattr(chunk_proxy, "_is_public", lambda addr: addr == "127.0.0.1")
+    engine = FakeEngine()
+    client, upstream = await rig(engine, allow_private=False)
+    r = await client.post("/v1/chat/completions", json=_chat(f"{upstream}/redirect?to=http://[bad/a.wav?X-Amz-Signature=SECRETSIG"))
+    assert r.status == 400, await r.text()
+    msg = (await r.json())["error"]["message"]
+    assert "redirected to an invalid URL" in msg and "SECRETSIG" not in msg
+
+
+# --- review on #1744: the restricted open is a hard gate on every path to vLLM ------------------
+
+# Passes the magic-byte check (MPEG frame sync), but a bare av.open (what vLLM's loader does)
+# opens it as SDP and binds a UDP socket for the RTP address in it.
+SDP_POLYGLOT = b"\xff\xfb\nv=0\no=- 0 0 IN IP4 127.0.0.1\ns=x\nc=IN IP4 127.0.0.1\nt=0 0\nm=audio 9 RTP/AVP 0\n"
+
+
+def test_sdp_polyglot_is_refused_on_the_file_and_inline_paths(tmp_path):
+    long_audio.check_audio_magic(SDP_POLYGLOT)  # the sniff alone lets it through
+    path = tmp_path / "poly.mp3"
+    path.write_bytes(SDP_POLYGLOT)
+    with pytest.raises(long_audio.AudioInputError):
+        long_audio.check_audio_file(path)
+    with pytest.raises(long_audio.AudioInputError):
+        long_audio.check_audio_bytes(SDP_POLYGLOT)
+    assert chunk_proxy._inline_audio_refusal(base64.b64encode(SDP_POLYGLOT).decode()) is not None
+
+
+async def test_sdp_polyglot_never_reaches_the_engine(rig):
+    engine = FakeEngine()
+    client, upstream = await rig(engine)
+    engine.served = {"poly.mp3": SDP_POLYGLOT}
+    data_uri = "data:audio/mpeg;base64," + base64.b64encode(SDP_POLYGLOT).decode()
+    for audio_ref in (data_uri, f"{upstream}/audio/poly.mp3"):
+        r = await client.post("/v1/chat/completions", json=_chat(audio_ref))
+        assert r.status == 400, await r.text()
+    assert engine.requests == []
+
+
+def test_stacked_id3_tags_and_padding_are_accepted(tmp_path):
+    tag = b"ID3\x04\x00\x00\x00\x00\x01\x00" + b"\x00" * 128
+    data = tag + tag + b"\x00" * 300 + _real_mp3(tmp_path)
+    path = tmp_path / "stacked.mp3"
+    path.write_bytes(data)
+    long_audio.check_audio_file(path)
+    long_audio.check_audio_bytes(data)
+    playlist = tag + tag + b"\x00" * 300 + b"#EXTM3U\n#EXTINF:1,\nhttp://127.0.0.1:9/seg.aac\n"
+    path.write_bytes(playlist)
+    with pytest.raises(long_audio.AudioInputError):
+        long_audio.check_audio_file(path)

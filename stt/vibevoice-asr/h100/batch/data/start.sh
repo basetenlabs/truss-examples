@@ -59,7 +59,7 @@ args=(
   --no-enable-prefix-caching
   --enable-chunked-prefill
   --chat-template-content-format openai
-  --allowed-local-media-path /app
+  --allowed-media-domains audio-urls-disabled.invalid
   --media-io-kwargs '{"audio": {"target_sr": 24000}}'
   --skip-mm-profiling
 )

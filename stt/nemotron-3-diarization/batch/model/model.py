@@ -30,8 +30,6 @@ import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # graph_runner.py lives next to this file
 os.environ.setdefault("TQDM_DISABLE", "1")  # NeMo's post-processing wraps every file in a tqdm bar
@@ -90,6 +88,163 @@ def _bad_request(detail: str):
     """Client errors must surface as HTTP 400, not the generic 500 a bare exception gives."""
     from fastapi import HTTPException
     return HTTPException(status_code=400, detail=detail)
+
+
+# --- caller-audio safety ------------------------------------------------------------------------
+# An upload (or a fetched file) that is really a playlist (HLS #EXTM3U, ffconcat) makes ffmpeg and
+# libav open every URL inside it from inside the replica. Every decode of caller bytes pins the
+# demuxer list and allows only local protocols; the magic-byte check is defense in depth on top.
+# Rule: stt/.claude/baseten-voice-onboarding-ci-first/references/config-and-pr.md, "Decode caller
+# audio with a pinned format and local-only protocols".
+_AUDIO_FORMAT_WHITELIST = "wav,mp3,flac,ogg,mov,matroska,aac,amr,aiff,caf"
+_PLAYLIST_MARKERS = (b"#extm3u", b"#ext-x-", b"ffconcat")
+
+
+def _ffmpeg_input_args(protocol: str = "file") -> list:
+    """ffmpeg/ffprobe options that go before ``-i``: local reads and audio demuxers only."""
+    return ["-protocol_whitelist", protocol, "-format_whitelist", _AUDIO_FORMAT_WHITELIST]
+
+
+def _id3_tag_end(header: bytes, pos: int = 0) -> int:
+    """Offset just past the ID3v2 tag whose 10-byte header starts at ``pos``."""
+    if len(header) < 10 or any(b & 0x80 for b in header[6:10]):
+        raise ValueError("unsupported audio container")
+    end = pos + 10 + ((header[6] << 21) | (header[7] << 14) | (header[8] << 7) | header[9])
+    return end + 10 if header[5] & 0x10 else end  # footer present
+
+
+def _check_audio_magic(data: bytes) -> None:
+    """Raise ValueError unless ``data`` starts like a supported audio container.
+
+    Playlist markers anywhere in the first 64 KB are refused. ffmpeg skips a leading ID3v2 tag
+    before it probes, so after one only MPEG/ADTS frame sync or FLAC is accepted. The message
+    names the reason, never the content (ZDR).
+    """
+    lowered = bytes(data[:65536]).lower()
+    if any(marker in lowered for marker in _PLAYLIST_MARKERS):
+        raise ValueError("playlist input is not accepted")
+    head = bytes(data[:16])
+    if head[:3] == b"ID3":
+        # ffmpeg skips leading ID3v2 tags (stacked ones too) and zero padding before the audio,
+        # so what follows them must be MPEG/ADTS frame sync or FLAC.
+        pos = 0
+        while bytes(data[pos : pos + 3]) == b"ID3":
+            pos = _id3_tag_end(bytes(data[pos : pos + 10]), pos)
+        pad = bytes(data[pos : pos + (1 << 20)])
+        pos += len(pad) - len(pad.lstrip(b"\x00"))
+        after = bytes(data[pos : pos + 4])
+        if not ((len(after) > 1 and after[0] == 0xFF and after[1] & 0xE0 == 0xE0) or after == b"fLaC"):
+            raise ValueError("unsupported audio container")
+        return
+    known = (
+        (head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE")
+        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # MPEG audio / ADTS
+        or head[:4] in (b"fLaC", b"OggS", b"\x1aE\xdf\xa3", b"caff")  # FLAC, Ogg, Matroska/WebM, CAF
+        or head[4:8] == b"ftyp"  # MP4 / M4A / MOV
+        or (head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"))
+        or head[:5] == b"#!AMR"
+    )
+    if not known:
+        raise ValueError("unsupported audio container")
+
+
+# --- caller audio URLs ----------------------------------------------------------------------------
+# A caller's audio URL is fetched from inside the cluster, so only http(s) URLs whose host resolves
+# to public addresses are fetched, and every redirect hop is checked the same way (rule:
+# config-and-pr.md, "Fetch caller audio URLs from public addresses only"). Errors name the
+# reason, never the URL (ZDR).
+_MAX_AUDIO_URL_REDIRECTS = 5
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def _is_public_ip(addr: str) -> bool:
+    import ipaddress
+
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+def _check_public_audio_url(url: str) -> str:
+    """Raise ValueError unless ``url`` is http(s) and its host resolves only to public addresses
+    (loopback, private, link-local and metadata addresses are refused); return the first one."""
+    import socket
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError("the audio URL is not a valid http(s) URL") from None
+    if parts.scheme not in ("http", "https") or not host:
+        raise ValueError("the audio URL (or a redirect) is not an http(s) URL")
+    try:
+        infos = socket.getaddrinfo(host, port or (443 if parts.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        raise ValueError("the audio URL's host does not resolve") from None
+    if not infos or not all(_is_public_ip(info[4][0]) for info in infos):
+        raise ValueError("the audio URL's host is not a public address")
+    return infos[0][4][0]
+
+
+def _pin_public_audio_url(url: str) -> tuple:
+    """Resolve ``url``'s host once and refuse it unless every address is public, then return
+    ``(pinned_url, host_header, hostname)``: the URL with its host replaced by the checked address,
+    and what the request must send as its Host header and TLS SNI. Connecting to the checked
+    address means a second DNS answer (a rebinding to an internal address) is never used."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    ip = _check_public_audio_url(url)
+    parts = urlsplit(url)
+    netloc = f"[{ip}]" if ":" in ip else ip
+    if parts.port:
+        netloc += f":{parts.port}"
+    host_header = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, netloc, parts.path or "/", parts.query, "")), host_header, parts.hostname
+
+
+def _fetch_public_audio_url(url: str, timeout: float) -> bytes:
+    """GET ``url``, following at most _MAX_AUDIO_URL_REDIRECTS redirects by hand so every hop's host
+    is checked, and connecting to the checked address (Host header and TLS SNI set to the
+    hostname), so a second DNS answer is never used. Raises ValueError with a reason that never
+    names the URL."""
+    import http.client
+    import ssl
+    from urllib.parse import urljoin, urlsplit
+
+    class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def __init__(self, ip, port, hostname):
+            super().__init__(ip, port, timeout=timeout, context=ssl.create_default_context())
+            self._sni = hostname
+
+        def connect(self):
+            http.client.HTTPConnection.connect(self)
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self._sni)
+
+    for _ in range(_MAX_AUDIO_URL_REDIRECTS + 1):
+        pinned, host_header, hostname = _pin_public_audio_url(url)
+        parts = urlsplit(pinned)
+        if parts.scheme == "https":
+            conn = _PinnedHTTPSConnection(parts.hostname, parts.port or 443, hostname)
+        else:
+            conn = http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout)
+        try:
+            target = parts.path + (f"?{parts.query}" if parts.query else "")
+            conn.request("GET", target, headers={"Host": host_header, "User-Agent": "Python-urllib"})
+            resp = conn.getresponse()
+            location = resp.getheader("Location") if resp.status in _REDIRECT_STATUSES else None
+            if location:
+                url = urljoin(url, location)
+                continue
+            if not 200 <= resp.status < 300:
+                raise ValueError(f"fetching the audio URL returned HTTP {resp.status}")
+            return resp.read()
+        except (OSError, http.client.HTTPException) as e:
+            raise ValueError(f"could not fetch the audio URL ({type(e).__name__})") from None
+        finally:
+            conn.close()
+    raise ValueError("the audio URL redirected too many times")
 
 
 def _compiled_graphs() -> int:
@@ -527,10 +682,9 @@ class Model:
                 raise _bad_request(f"audio_b64 is not valid base64: {e}") from e
         if audio.get("url"):
             try:
-                with urllib.request.urlopen(audio["url"], timeout=120) as r:
-                    return r.read()
-            except (urllib.error.URLError, ValueError) as e:
-                raise _bad_request(f"could not fetch audio.url: {e}") from e
+                return _fetch_public_audio_url(audio["url"], timeout=120)
+            except ValueError as e:
+                raise _bad_request(f"could not fetch audio.url: {e}") from None
         raise _bad_request("audio requires 'url' or 'audio_b64'")
 
     @staticmethod
@@ -539,7 +693,11 @@ class Model:
         ffmpeg on pipes. Pinned so the batch's H2D copy is asynchronous and off the GPU thread's clock."""
         import torch
         t0 = time.perf_counter()
-        p = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "s16le", "-ac", "1",
+        try:
+            _check_audio_magic(raw)
+        except ValueError as e:
+            raise _bad_request(f"audio could not be decoded: {e}") from None
+        p = subprocess.run(["ffmpeg", "-v", "error", *_ffmpeg_input_args("pipe"), "-i", "pipe:0", "-f", "s16le", "-ac", "1",
                             "-ar", str(SAMPLE_RATE), "pipe:1"], input=raw, capture_output=True)
         if p.returncode != 0 or len(p.stdout) < 2:
             tail = p.stderr.decode(errors="replace").strip().splitlines()[-1:] or ["ffmpeg failed"]

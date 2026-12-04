@@ -44,11 +44,13 @@ import base64
 import binascii
 import concurrent.futures
 import copy
+import ipaddress
 import json
 import logging
 import multiprocessing
 import os
 import shutil
+import socket
 import sys
 import time
 import uuid
@@ -58,6 +60,9 @@ from typing import Any
 
 import aiohttp
 from aiohttp import web
+from aiohttp.abc import AbstractResolver
+from aiohttp.resolver import DefaultResolver
+from yarl import URL
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import long_audio  # noqa: E402
@@ -107,6 +112,54 @@ _TRANSIENT = (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError, aiohttp.Cl
 # an idle keep-alive connection after 5 s (VLLM_HTTP_TIMEOUT_KEEP_ALIVE) and aiohttp keeps one
 # for 15 s by default, so the proxy reused connections the engine had already closed.
 _KEEPALIVE_S = 4.0
+
+
+# An audio_url is fetched from inside the cluster, so only public addresses are allowed.
+# Redirects are followed here, at most this many, so every hop's host is checked.
+# Ported from the B200 preset (b200/batch-fp8/data/chunk_proxy.py).
+_MAX_REDIRECTS = 5
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def _is_public(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+class _BlockedAddress(OSError):
+    """The audio URL's host resolved to a loopback, private, link-local or other non-public address."""
+
+
+class _PublicOnlyResolver(AbstractResolver):
+    """Resolves like aiohttp's default resolver but refuses a host with any non-public address.
+    It runs at connect time for every connection, so a host re-resolved between a check and
+    the connect (DNS rebinding) is refused too."""
+
+    def __init__(self) -> None:
+        self._inner = DefaultResolver()
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET) -> list:
+        infos = await self._inner.resolve(host, port, family)
+        if any(not _is_public(i["host"]) for i in infos):
+            raise _BlockedAddress("the audio URL's host is not a public address")
+        return infos
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+
+def _check_hop(url: URL) -> None:
+    """Refuse a non-http(s) hop or a literal non-public IP (aiohttp skips the resolver for those)."""
+    if url.scheme not in ("http", "https") or not url.host:
+        raise AudioInputError("The audio URL (or a redirect) is not an http(s) URL.")
+    try:
+        public = _is_public(url.host)
+    except ValueError:
+        return  # a hostname: _PublicOnlyResolver checks it at connect time
+    if not public:
+        raise AudioInputError("The audio URL's host is not a public address.")
 
 
 class AudioFetchError(AudioInputError):
@@ -185,6 +238,22 @@ class GuardReport:
         )
 
 
+def _inline_audio_refusal(b64: str) -> str | None:
+    """Why inline audio that would reach vLLM untouched is refused, or None. Only audio under
+    ``inline_probe_min_bytes`` gets here, so all of it is decoded and gated
+    (long_audio.check_audio_bytes: magic bytes, then a restricted PyAV open). Not base64 at all is
+    left to vLLM to refuse."""
+    try:
+        data = base64.b64decode(b64)
+    except (binascii.Error, ValueError):
+        return None
+    try:
+        long_audio.check_audio_bytes(data)
+    except AudioInputError as e:
+        return str(e)
+    return None
+
+
 class ChunkProxy:
     def __init__(
         self,
@@ -195,8 +264,11 @@ class ChunkProxy:
         fetch_timeout_s: float = 300.0,
         guard: GuardConfig | None = None,
         retry_transient: bool = False,
+        allow_private_audio_urls: bool = False,
     ):
         self.cfg = cfg
+        #: Fetch audio URLs that resolve to loopback/private/link-local addresses (tests only).
+        self.allow_private_audio_urls = allow_private_audio_urls
         #: Retry the audio fetch and each engine POST once on a dropped connection, answer a
         #: failed fetch with 502 instead of 400, and keep idle pooled connections under vLLM's
         #: 5 s keep-alive (NEMOTRON_PROXY_RETRY=1).
@@ -230,8 +302,10 @@ class ChunkProxy:
             timeout=no_timeout, auto_decompress=False,
             connector=aiohttp.TCPConnector(limit=0, force_close=False, **keepalive),
         )
+        resolver = {} if self.allow_private_audio_urls else {"resolver": _PublicOnlyResolver()}
         self.fetch_session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=self.fetch_timeout_s), connector=aiohttp.TCPConnector(limit=0, **keepalive)
+            timeout=aiohttp.ClientTimeout(total=self.fetch_timeout_s),
+            connector=aiohttp.TCPConnector(limit=0, **keepalive, **resolver),
         )
 
     async def _stop(self, _app) -> None:
@@ -295,6 +369,9 @@ class ChunkProxy:
         b64 = _inline_b64(part, kind)
         url = None if b64 is not None else _audio_url(part)
         if not guard and b64 is not None and len(b64) * 3 // 4 < self.cfg.inline_probe_min_bytes:
+            refusal = _inline_audio_refusal(b64)
+            if refusal is not None:
+                return _error(400, refusal)
             return await self.passthrough(request, raw)
         if url is not None and not url.lower().startswith(("http://", "https://")):
             if url.lower().startswith("file:"):
@@ -310,7 +387,8 @@ class ChunkProxy:
                     await loop.run_in_executor(None, self._write_b64, b64, src)
                 else:
                     await self._download(url, src)
-                duration = await loop.run_in_executor(None, long_audio.probe_duration, src)
+                # One restricted open: the gate, and the header duration from the same container.
+                duration = await loop.run_in_executor(None, long_audio.check_audio_file, src)
             except AudioInputError as e:
                 return _error(getattr(e, "status", 400), str(e))
             size = src.stat().st_size
@@ -363,7 +441,31 @@ class ChunkProxy:
 
     async def _download_once(self, url: str, dst: Path) -> None:
         assert self.fetch_session is not None
-        async with self.fetch_session.get(url) as r:
+        try:
+            target = URL(url)
+        except ValueError:
+            raise AudioInputError("The audio URL is not a valid http(s) URL.") from None
+        for _ in range(_MAX_REDIRECTS + 1):
+            if not self.allow_private_audio_urls:
+                _check_hop(target)
+            try:
+                r = await self.fetch_session.get(target, allow_redirects=False)
+            except aiohttp.ClientConnectorError as e:
+                if isinstance(e.os_error, _BlockedAddress):
+                    raise AudioInputError("The audio URL's host is not a public address.") from None
+                raise
+            if r.status in _REDIRECTS and "Location" in r.headers:
+                location = r.headers["Location"]
+                r.release()
+                try:
+                    target = target.join(URL(location))
+                except ValueError:
+                    raise AudioInputError("The audio URL redirected to an invalid URL.") from None
+                continue
+            break
+        else:
+            raise AudioInputError(f"The audio URL redirected more than {_MAX_REDIRECTS} times.")
+        async with r:
             if r.status != 200:
                 raise AudioInputError(f"Fetching the audio URL returned HTTP {r.status}.")
             if r.content_length and r.content_length > self.cfg.max_audio_bytes:

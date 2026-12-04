@@ -43,10 +43,6 @@ class Settings:
     # vLLM's context window; used only to clamp max_tokens on routes the proxy
     # builds itself (transcriptions, chunks), so they never exceed the window.
     max_model_len: int = 65536
-    # Fetch http(s) audio and decode non-WAV audio (m4a etc.) with ffmpeg into
-    # 24 kHz mono WAV before vLLM sees it. The VibeVoice plugin decodes through
-    # an ffmpeg stdin pipe, which cannot seek to an AAC moov atom at the end.
-    decode_remote_audio: bool = True
     # Lever 1: server-side chunking. 0 = single pass.
     chunk_s: float = 300.0
     chunk_trigger_s: float | None = None  # default: chunk_s * 1.1
@@ -105,7 +101,6 @@ def load() -> Settings:
         upstream=os.environ.get("VV_UPSTREAM", "http://127.0.0.1:8001").rstrip("/"),
         served_model=os.environ.get("VV_SERVED_MODEL", "vibevoice"),
         max_model_len=_env_int("VV_MAX_MODEL_LEN", 65536),
-        decode_remote_audio=_env_bool("VV_DECODE_REMOTE_AUDIO", True),
         chunk_s=_env_float("VV_CHUNK_S", 300.0) or 0.0,
         chunk_trigger_s=_env_float("VV_CHUNK_TRIGGER_S", None),
         cut_search_s=_env_float("VV_CUT_SEARCH_S", 20.0) or 0.0,

@@ -90,7 +90,7 @@ async def _with_servers(settings_kw, fn, m4a: bytes = b""):
     up = TestServer(up_app)
     await up.start_server()
     s = replace(Settings(), upstream=str(up.make_url("")).rstrip("/"), **{**OFF, **settings_kw})
-    proxy = TestServer(Proxy(s).app())
+    proxy = TestServer(Proxy(s, allow_private_audio_urls=True).app())
     await proxy.start_server()
     import aiohttp
 
@@ -441,7 +441,7 @@ async def _stale_servers(fn, *, up_keepalive: float | None = None, drop_reused: 
     started.wait(10)
     up_url = f"http://127.0.0.1:{box['port']}"
     s = replace(Settings(), upstream=up_url, **{**OFF, **(settings_kw or {})})
-    proxy = Proxy(s)
+    proxy = Proxy(s, allow_private_audio_urls=True)
     srv = TestServer(proxy.app())
     await srv.start_server()
     import aiohttp
@@ -529,9 +529,9 @@ def test_retry_once_on_stale_pooled_upstream_connection_chunked(tmp_path):
 
 
 def test_remote_audio_fetch_errors_never_carry_the_signed_url():
-    """Zero data retention: a redirect loop or a malformed URL raises aiohttp errors that are not
-    connection errors and whose text holds the URL. ``_fetch`` turns them into a URL-free
-    ``FetchError`` with no cause attached, so no traceback or log line can print the URL."""
+    """Zero data retention: a redirect loop or a malformed URL must not surface the URL. ``_fetch``
+    raises a URL-free ``AudioError``/``FetchError`` with no cause attached, so no traceback or log
+    line can print the URL."""
     secret = "X-Amz-Signature=deadbeef"
 
     async def loop(request):
@@ -542,16 +542,19 @@ def test_remote_audio_fetch_errors_never_carry_the_signed_url():
         app.router.add_get("/a.m4a", loop)
         srv = TestServer(app)
         await srv.start_server()
-        proxy = Proxy(replace(Settings(), upstream="http://127.0.0.1:9", **OFF))
+        proxy = Proxy(replace(Settings(), upstream="http://127.0.0.1:9", **OFF), allow_private_audio_urls=True)
         import aiohttp
 
         proxy.fetch_session = aiohttp.ClientSession()
         try:
             for url in (str(srv.make_url(f"/a.m4a?{secret}")), f"http://[::1/a.m4a?{secret}"):
-                with pytest.raises(audio.FetchError) as info:
+                # A redirect loop or a malformed URL is the caller's error (400), a transport
+                # failure is a 502: neither message nor exception chain carries the URL.
+                with pytest.raises((audio.FetchError, audio.AudioError)) as info:
                     await proxy._fetch(url)
                 assert secret not in str(info.value)
-                assert info.value.__cause__ is None and info.value.__suppress_context__
+                assert info.value.__cause__ is None
+                assert info.value.__suppress_context__ or info.value.__context__ is None
         finally:
             await proxy.fetch_session.close()
             await srv.close()

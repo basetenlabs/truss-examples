@@ -35,6 +35,64 @@ class FetchError(Exception):
     """A remote audio URL could not be reached (maps to HTTP 502)."""
 
 
+# --- caller-audio safety ------------------------------------------------------------------------
+# An upload (or a fetched file) that is really a playlist (HLS #EXTM3U, ffconcat) makes ffmpeg and
+# libav open every URL inside it from inside the replica. Every decode of caller bytes pins the
+# demuxer list and allows only local protocols; the magic-byte check is defense in depth on top.
+# Rule: stt/.claude/baseten-voice-onboarding-ci-first/references/config-and-pr.md, "Decode caller
+# audio with a pinned format and local-only protocols".
+AUDIO_FORMAT_WHITELIST = "wav,mp3,flac,ogg,mov,matroska,aac,amr,aiff,caf"
+_PLAYLIST_MARKERS = (b"#extm3u", b"#ext-x-", b"ffconcat")
+
+
+def ffmpeg_input_args(protocol: str = "file") -> list:
+    """ffmpeg/ffprobe options that go before ``-i``: local reads and audio demuxers only."""
+    return ["-protocol_whitelist", protocol, "-format_whitelist", AUDIO_FORMAT_WHITELIST]
+
+
+def _id3_tag_end(header: bytes, pos: int = 0) -> int:
+    """Offset just past the ID3v2 tag whose 10-byte header starts at ``pos``."""
+    if len(header) < 10 or any(b & 0x80 for b in header[6:10]):
+        raise ValueError("unsupported audio container")
+    end = pos + 10 + ((header[6] << 21) | (header[7] << 14) | (header[8] << 7) | header[9])
+    return end + 10 if header[5] & 0x10 else end  # footer present
+
+
+def check_audio_magic(data: bytes) -> None:
+    """Raise ValueError unless ``data`` starts like a supported audio container.
+
+    Playlist markers anywhere in the first 64 KB are refused. ffmpeg skips a leading ID3v2 tag
+    before it probes, so after one only MPEG/ADTS frame sync or FLAC is accepted. The message
+    names the reason, never the content (ZDR).
+    """
+    lowered = bytes(data[:65536]).lower()
+    if any(marker in lowered for marker in _PLAYLIST_MARKERS):
+        raise ValueError("playlist input is not accepted")
+    head = bytes(data[:16])
+    if head[:3] == b"ID3":
+        # ffmpeg skips leading ID3v2 tags (stacked ones too) and zero padding before the audio,
+        # so what follows them must be MPEG/ADTS frame sync or FLAC.
+        pos = 0
+        while bytes(data[pos : pos + 3]) == b"ID3":
+            pos = _id3_tag_end(bytes(data[pos : pos + 10]), pos)
+        pad = bytes(data[pos : pos + (1 << 20)])
+        pos += len(pad) - len(pad.lstrip(b"\x00"))
+        after = bytes(data[pos : pos + 4])
+        if not ((len(after) > 1 and after[0] == 0xFF and after[1] & 0xE0 == 0xE0) or after == b"fLaC"):
+            raise ValueError("unsupported audio container")
+        return
+    known = (
+        (head[:4] in (b"RIFF", b"RF64") and head[8:12] == b"WAVE")
+        or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0)  # MPEG audio / ADTS
+        or head[:4] in (b"fLaC", b"OggS", b"\x1aE\xdf\xa3", b"caff")  # FLAC, Ogg, Matroska/WebM, CAF
+        or head[4:8] == b"ftyp"  # MP4 / M4A / MOV
+        or (head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"))
+        or head[:5] == b"#!AMR"
+    )
+    if not known:
+        raise ValueError("unsupported audio container")
+
+
 def wav_duration_s(data: bytes) -> float | None:
     """Duration of a RIFF/WAVE PCM file from its header, or None if not a parsable WAV."""
     if len(data) < 12 or data[:4] != b"RIFF" or data[8:12] != b"WAVE":
@@ -59,13 +117,14 @@ async def decode(data: bytes, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """
     if not data:
         raise AudioError("empty audio")
+    _check_magic(data)
     fd, path = tempfile.mkstemp(prefix="vv_in_")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         proc = await asyncio.create_subprocess_exec(
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-i", path, "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "-",
+            *ffmpeg_input_args("file"), "-i", path, "-ac", "1", "-ar", str(sample_rate), "-f", "s16le", "-",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )  # fmt: skip
         out, err = await proc.communicate()
@@ -80,6 +139,13 @@ async def decode(data: bytes, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     if pcm.size == 0:
         raise AudioError("audio decoded to zero samples")
     return pcm
+
+
+def _check_magic(data: bytes) -> None:
+    try:
+        check_audio_magic(data)
+    except ValueError as exc:
+        raise AudioError(str(exc)) from None
 
 
 def to_wav(pcm: np.ndarray, sample_rate: int = SAMPLE_RATE) -> bytes:
@@ -161,7 +227,7 @@ def _unlink_written(fut: asyncio.Future) -> None:
 def probe_duration_s(path: str) -> float | None:
     """Container duration from ffprobe (reads the header/moov only), or None."""
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+        out = subprocess.run(["ffprobe", "-v", "error", *ffmpeg_input_args("file"), "-show_entries", "format=duration",
                               "-of", "csv=p=0", path], capture_output=True, timeout=30)  # fmt: skip
         return float(out.stdout.strip()) if out.returncode == 0 else None
     except (ValueError, OSError, subprocess.TimeoutExpired):
@@ -185,7 +251,7 @@ class _Cancel:
 def _decode_file(path: str, sample_rate: int, ss: float = 0.0, t: float | None = None,
                  cancel: _Cancel | None = None) -> np.ndarray:
     """Blocking ffmpeg decode of ``path`` (optionally ``-ss ss -t t``) to mono int16."""
-    cmd = list(_FF)
+    cmd = [*_FF, *ffmpeg_input_args("file")]
     if ss > 0:  # no -ss at 0: a seek to 0 skips the encoder priming differently from a plain decode
         cmd += ["-ss", f"{ss:.6f}"]
     cmd += ["-i", path]
@@ -230,6 +296,7 @@ async def decode_long(data: bytes, pool: Executor, *, sample_rate: int = SAMPLE_
     """
     if not data:
         raise AudioError("empty audio")
+    _check_magic(data)
     loop = asyncio.get_running_loop()
     info = DecodeInfo()
     write = loop.run_in_executor(pool, _write_tmp, data)

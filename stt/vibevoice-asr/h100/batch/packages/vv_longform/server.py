@@ -3,9 +3,10 @@
 Sits on the public port in front of vLLM (which moves to 127.0.0.1):
 
 - every path passes through unchanged (``/v1/models``, ``/health``, ``/metrics``, ...);
-- ``POST /v1/chat/completions`` passes through; http(s) or non-WAV/FLAC audio is first
-  decoded with ffmpeg to 24 kHz mono WAV (the plugin's stdin-pipe decode cannot read
-  m4a). With the levers on (``VV_CHUNK_S``, ``VV_MAX_TOKENS_PER_S``,
+- ``POST /v1/chat/completions`` passes through; http(s) or non-WAV audio is first
+  decoded with ffmpeg (audio demuxers and local reads only) to 24 kHz mono WAV (the plugin's
+  stdin-pipe decode cannot read m4a). VV_DECODE_REMOTE_AUDIO is gone: remote audio is always
+  fetched (public hosts only) and decoded here. With the levers on (``VV_CHUNK_S``, ``VV_MAX_TOKENS_PER_S``,
   ``VV_CANONICAL_PROMPT``; the preset ships all three on, see config.py) the proxy rewrites the
   request: the upstream prompt recipe (hotwords kept), a loop guard that only lowers ``max_tokens``,
   and chunking of long non-streaming audio;
@@ -21,10 +22,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import copy
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +35,9 @@ from dataclasses import dataclass, field
 
 import aiohttp
 from aiohttp import web
+from aiohttp.abc import AbstractResolver
+from aiohttp.resolver import DefaultResolver
+from yarl import URL
 
 from . import audio, chunking, linking, transcript
 from .config import Settings
@@ -73,6 +79,54 @@ STALE_CONN_ERRORS = (aiohttp.ServerDisconnectedError, aiohttp.ClientOSError)
 # Stands in for a chunk's audio URL in its JSON body; the base64 WAV is spliced in as bytes, which
 # gives the same bytes as json.dumps with the real URL (base64 needs no JSON escaping).
 AUDIO_PLACEHOLDER = "@@vv_longform_chunk_audio@@"
+
+# A remote audio_url is fetched from inside the cluster, so only public addresses are allowed and
+# redirects are followed here, at most this many, so every hop's host is checked (ported from
+# stt/nemotron-3.5-transcribe-30b-a4b/b200/batch-fp8/data/chunk_proxy.py). vLLM never receives a
+# URL it would fetch itself: http(s) audio is always fetched here, other schemes are refused.
+_MAX_REDIRECTS = 5
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def _is_public(addr: str) -> bool:
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_global and not ip.is_multicast
+
+
+class _BlockedAddress(OSError):
+    """The audio URL's host resolved to a loopback, private, link-local or other non-public address."""
+
+
+class _PublicOnlyResolver(AbstractResolver):
+    """Resolves like aiohttp's default resolver but refuses a host with any non-public address.
+    It runs at connect time for every connection, so a host re-resolved between a check and
+    the connect (DNS rebinding) is refused too."""
+
+    def __init__(self) -> None:
+        self._inner = DefaultResolver()
+
+    async def resolve(self, host: str, port: int = 0, family: int = socket.AF_INET) -> list:
+        infos = await self._inner.resolve(host, port, family)
+        if any(not _is_public(i["host"]) for i in infos):
+            raise _BlockedAddress("the audio URL's host is not a public address")
+        return infos
+
+    async def close(self) -> None:
+        await self._inner.close()
+
+
+def _check_hop(url: URL) -> None:
+    """Refuse a non-http(s) hop or a literal non-public IP (aiohttp skips the resolver for those)."""
+    if url.scheme not in ("http", "https") or not url.host:
+        raise audio.AudioError("the audio URL (or a redirect) is not an http(s) URL")
+    try:
+        public = _is_public(url.host)
+    except ValueError:
+        return  # a hostname: _PublicOnlyResolver checks it at connect time
+    if not public:
+        raise audio.AudioError("the audio URL's host is not a public address")
 
 
 def canonical_text(duration: float, context: str | None = None) -> str:
@@ -199,8 +253,10 @@ def _audio_parts(body: dict) -> list[dict]:
 
 
 class Proxy:
-    def __init__(self, settings: Settings, embedder=None):
+    def __init__(self, settings: Settings, embedder=None, allow_private_audio_urls: bool = False):
         self.s = settings
+        #: Fetch audio URLs that resolve to loopback/private/link-local addresses (tests only).
+        self.allow_private_audio_urls = allow_private_audio_urls
         self.session: aiohttp.ClientSession | None = None  # to vLLM
         self.fetch_session: aiohttp.ClientSession | None = None  # remote audio URLs
         self.chunk_sem = asyncio.Semaphore(max(1, settings.max_inflight_chunks))
@@ -226,9 +282,10 @@ class Proxy:
         )
         # Remote audio fetches are rare, large downloads from hosts whose keep-alive we do not
         # know: one connection per fetch, so a pooled connection the host closed is never reused.
+        resolver = {} if self.allow_private_audio_urls else {"resolver": _PublicOnlyResolver()}
         self.fetch_session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=120),
-            connector=aiohttp.TCPConnector(limit=0, force_close=True),
+            connector=aiohttp.TCPConnector(limit=0, force_close=True, **resolver),
         )
         if self.s.link_embed:
             self._link_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vv_link")
@@ -377,15 +434,44 @@ class Proxy:
         assert self.fetch_session is not None
         for attempt in (0, 1):
             try:
-                async with self.fetch_session.get(url) as r:
-                    if r.status != 200:
-                        raise audio.AudioError(f"audio fetch HTTP {r.status}")  # no URL: signed query (ZDR)
-                    return await r.read()
+                return await self._fetch_once(url)
             except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
                 if attempt == 0 and _is_stale(exc):
                     continue
                 raise audio.FetchError(f"audio fetch failed: {type(exc).__name__}") from None
         raise AssertionError("unreachable")
+
+    async def _fetch_once(self, url: str) -> bytes:
+        """One GET, redirects followed by hand (every hop's host checked)."""
+        assert self.fetch_session is not None
+        try:
+            target = URL(url)
+        except ValueError:
+            raise audio.AudioError("the audio URL is not a valid http(s) URL") from None
+        for _ in range(_MAX_REDIRECTS + 1):
+            if not self.allow_private_audio_urls:
+                _check_hop(target)
+            try:
+                r = await self.fetch_session.get(target, allow_redirects=False)
+            except aiohttp.ClientConnectorError as e:
+                if isinstance(e.os_error, _BlockedAddress):
+                    raise audio.AudioError("the audio URL's host is not a public address") from None
+                raise
+            if r.status in _REDIRECTS and "Location" in r.headers:
+                location = r.headers["Location"]
+                r.release()
+                try:
+                    target = target.join(URL(location))
+                except ValueError:
+                    raise audio.AudioError("the audio URL redirected to an invalid URL") from None
+                continue
+            break
+        else:
+            raise audio.AudioError(f"the audio URL redirected more than {_MAX_REDIRECTS} times")
+        async with r:
+            if r.status != 200:
+                raise audio.AudioError(f"audio fetch HTTP {r.status}")  # no URL: signed query (ZDR)
+            return await r.read()
 
     async def _decode(self, data: bytes, need_pcm: bool, t: Timing | None):
         """``audio.decode`` for single-pass requests; the pooled (and, for long audio, parallel)
@@ -410,28 +496,37 @@ class Proxy:
         be chunked gets no whole-file WAV URL (each chunk gets its own), so new_url is None."""
         if url.startswith("data:"):
             mime, data = audio.split_data_uri(url)
+            try:
+                audio.check_audio_magic(data)
+            except ValueError as exc:
+                raise audio.AudioError(str(exc)) from None
             dur = audio.wav_duration_s(data)
-            native = dur is not None or audio.is_flac(data)
+            # Only a WAV reaches vLLM's plugin undecoded: the wave module just parsed its RIFF/WAVE
+            # header, which wins ffmpeg's probe. Everything else (FLAC included: its magic bytes
+            # alone do not pin what the plugin's unrestricted ffmpeg would probe) is decoded here
+            # with the restricted ffmpeg and sent on as WAV.
+            native = dur is not None
             if dur is not None and not (need_pcm and self._chunking(dur)):
                 return None, None, dur  # WAV: untouched, duration from the header
-            if native and not need_pcm and not self.s.decode_remote_audio:
-                return None, None, None
             pcm = await self._decode(data, need_pcm, t)
             dur = pcm.shape[0] / audio.SAMPLE_RATE
             if native or (need_pcm and self._chunking(dur) and not stream):
                 return None, pcm, dur
             return await self._wav_uri(pcm), pcm, dur
-        if url.startswith(("http://", "https://")) and (self.s.decode_remote_audio or need_pcm):
-            f0 = time.perf_counter()
-            data = await self._fetch(url)
-            if t is not None:
-                t.fetch_ms += (time.perf_counter() - f0) * 1000
-            pcm = await self._decode(data, need_pcm, t)
-            dur = pcm.shape[0] / audio.SAMPLE_RATE
-            if need_pcm and self._chunking(dur) and not stream:
-                return None, pcm, dur
-            return await self._wav_uri(pcm), pcm, dur
-        return None, None, None
+        if not url.startswith(("http://", "https://")):
+            # vLLM would read file:// paths under --allowed-local-media-path; nothing but data: and
+            # http(s) audio is accepted.
+            raise audio.AudioError("audio_url must be a base64 data: URI or an http(s) URL")
+        # http(s) audio is always fetched here (public hosts only), never by vLLM.
+        f0 = time.perf_counter()
+        data = await self._fetch(url)
+        if t is not None:
+            t.fetch_ms += (time.perf_counter() - f0) * 1000
+        pcm = await self._decode(data, need_pcm, t)
+        dur = pcm.shape[0] / audio.SAMPLE_RATE
+        if need_pcm and self._chunking(dur) and not stream:
+            return None, pcm, dur
+        return await self._wav_uri(pcm), pcm, dur
 
     def _max_tokens_rule(self, dur: float, fallback: int | None) -> int | None:
         """Lever 2 when set, else ``fallback`` (None = leave the request's own value)."""
