@@ -1,6 +1,139 @@
 {
   "schema_version": 1,
-  "status": "missing",
-  "accepted": false,
-  "entries": []
+  "status": "accepted",
+  "accepted": true,
+  "entries": [
+    {
+      "event": "published_run",
+      "measured_at": "2026-12-04T17:42:15.902843Z",
+      "run_id": "run-f0e4d930b1bc",
+      "config_digest": "2d81a37148be3df9f1be6ad9df8086fc1ef551ba787493079281afdccde8264a",
+      "bench_code_sha": "e23ebf010f970d53dfdf0259d95d04297c2f29d6",
+      "listing": "baseten/nemotron-3-diarization-batch",
+      "deployment_id": "3226n19",
+      "hardware": {
+        "instance_type": "RTX-PRO-6000 - 1 RTX Pro 6000 GPU, 96GB VRAM",
+        "gpu_type": "RTX-PRO-6000",
+        "gpu_count": 1,
+        "replicas": 1
+      },
+      "cells": [
+        {
+          "bench": "speed",
+          "kind": "perf.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "diarization-batch@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1122.0,
+              "e2e_latency_p90_ms": 2142.0,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.5534595927905027,
+              "error_rate": 0.0,
+              "audio_hours_per_hour": 702.5,
+              "rtfx_p50": 933.2871111111112
+            },
+            {
+              "concurrency": 8,
+              "scenario": "diarization-batch@c8",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1834.0,
+              "e2e_latency_p90_ms": 3344.0,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 2.4144246900434783,
+              "error_rate": 0.0,
+              "audio_hours_per_hour": 3064.8,
+              "rtfx_p50": 534.4141746411483
+            }
+          ]
+        },
+        {
+          "bench": "der=ami",
+          "kind": "quality.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "ami:der",
+              "error_rate": 0.0,
+              "accuracy": 0.733479735274946,
+              "der": 0.266520264725054
+            }
+          ]
+        },
+        {
+          "bench": "der=ami-sdm",
+          "kind": "quality.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "ami-sdm:der",
+              "error_rate": 0.0,
+              "accuracy": 0.750147745920234,
+              "der": 0.24985225407976597
+            }
+          ]
+        },
+        {
+          "bench": "der=callhome",
+          "kind": "quality.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "callhome:der",
+              "error_rate": 0.0,
+              "accuracy": 0.8697882941884754,
+              "der": 0.13021170581152466
+            }
+          ]
+        },
+        {
+          "bench": "der=aishell4",
+          "kind": "quality.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "aishell4:der",
+              "error_rate": 0.0,
+              "accuracy": 0.897593279780749,
+              "der": 0.10240672021925097
+            }
+          ]
+        },
+        {
+          "bench": "der=notsofar1",
+          "kind": "quality.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "notsofar1:der",
+              "error_rate": 0.0,
+              "accuracy": 0.8219351764129695,
+              "der": 0.17806482358703046
+            }
+          ]
+        },
+        {
+          "bench": "der=voxconverse",
+          "kind": "quality.diarization",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "voxconverse:der",
+              "error_rate": 0.0,
+              "accuracy": 0.9171394814424307,
+              "der": 0.08286051855756923
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
