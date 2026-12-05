@@ -320,6 +320,75 @@
           ]
         }
       ]
+    },
+    {
+      "event": "published_run",
+      "measured_at": "2026-12-05T00:52:41.075530Z",
+      "run_id": "run-897cd3faac4d",
+      "config_digest": "fc8e52ecadae119c0f1b703350d97bfa5fae6f3de92123cdad09159e934c499e",
+      "bench_code_sha": "e23ebf010f970d53dfdf0259d95d04297c2f29d6",
+      "listing": "baseten/vibevoice-asr",
+      "deployment_id": "w6ljpnj",
+      "hardware": {
+        "instance_type": "H100 - 1 H100 GPU, 80 GiB VRAM",
+        "gpu_type": "H100",
+        "gpu_count": 1,
+        "replicas": 1
+      },
+      "cells": [
+        {
+          "bench": "data=pipecat",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 692.4302559345961,
+              "e2e_latency_p90_ms": 745.1953645795584,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 1.5109258824766063,
+              "error_rate": 0.0,
+              "audio_rtf_x": 14.91
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 790.0844160467386,
+              "e2e_latency_p90_ms": 1018.8189037144184,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 18.168957871309196,
+              "error_rate": 0.0,
+              "audio_rtf_x": 179.24
+            }
+          ]
+        },
+        {
+          "bench": "quality",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "mu-bench-full:naive",
+              "error_rate": 0.004,
+              "accuracy": 0.7229183808260429
+            },
+            {
+              "task": "pipecat:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.9750328515111695
+            }
+          ]
+        }
+      ]
     }
   ]
 }
