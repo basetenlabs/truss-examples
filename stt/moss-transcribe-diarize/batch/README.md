@@ -102,6 +102,7 @@ readiness waits for both.
 | `MOSS_MAX_AUDIO_S` | `7200` | Chunked files longer than this get 413; the decode itself stops just past it, so a file without a duration header never allocates more |
 | `MOSS_MAX_BUFFERED_AUDIO_S` | `57600` | Seconds of decoded audio (32 KB/s) all chunked requests may hold at once; a request reserves `MOSS_MAX_AUDIO_S` before decoding, keeps its decoded length, and waits up to `MOSS_BUFFER_WAIT_S` (300) for room, then gets 503 |
 | `MOSS_MAX_BUFFERED_BODY_MB` | `4096` | Upload bytes all transcription requests may buffer at once; a request reserves twice its Content-Length (200 MB without one) before reading its body and waits up to `MOSS_BUFFER_WAIT_S` for room, then gets 503. Bodies over 100 MB get 413 |
+| `MOSS_BODY_READ_TIMEOUT_S` | `300` | Seconds a request may take to send its body once it holds its body-budget reservation; a stalled upload gets 408 and frees the reservation |
 | `MOSS_MAX_TOKENS_PER_S` | unset | Output budget per request or chunk = this x seconds + `MOSS_MAX_TOKENS_BASE` (256); unset leaves SGLang Omni's default |
 
 A chunked reply has the same shape as a single-pass one (`json`: the raw

@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import aiohttp
-from aiohttp import web
+from aiohttp import hdrs, web
 
 from . import audio, chunking, linking, transcript
 from .config import Settings
@@ -238,6 +238,15 @@ def parse_multipart(body: bytes, content_type: str) -> Upload:
     return up
 
 
+def _body_reservation(request: web.Request) -> int:
+    """Body-budget bytes to reserve before reading. aiohttp decodes Content-Encoding bodies but
+    content_length stays the encoded size, so encoded bodies reserve the decoded cap."""
+    encoding = request.headers.get(hdrs.CONTENT_ENCODING, "identity").strip().lower()
+    if request.content_length is None or encoding != "identity":
+        return MAX_BODY
+    return request.content_length
+
+
 async def _read_body(request: web.Request) -> bytes | None:
     """The request body, or None past ``MAX_BODY``. Unlike ``request.read()`` this keeps no copy
     on the request, so a handler that drops its reference frees the body."""
@@ -420,28 +429,50 @@ class Proxy:
             if fresh is not None:
                 await fresh.close()
 
-    async def passthrough(self, request: web.Request, body: bytes | None = None) -> web.StreamResponse:
+    async def passthrough(self, request: web.Request) -> web.StreamResponse:
         assert self.session is not None
         if (self.s.link_embed and not self.link_ready.is_set()
                 and request.method == "GET" and request.path in ("/v1/models", "/health")):
             return _json_error(503, "speaker linker loading")
-        if body is None:
-            body = await request.read()
-        headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
-        url = self.s.upstream + str(request.rel_url)
+        held = 0  # body-budget bytes
         try:
-            async with self._upstream(request.method, url, headers=headers, data=body) as up:
-                resp = web.StreamResponse(status=up.status)
-                for k, v in up.headers.items():
-                    if k.lower() not in _HOP:
-                        resp.headers[k] = v
-                await resp.prepare(request)
-                async for chunk in up.content.iter_any():
-                    await resp.write(chunk)
-                await resp.write_eof()
-                return resp
-        except aiohttp.ClientConnectionError as exc:
-            return _json_error(503, f"engine not reachable: {exc}")
+            body = b""
+            if request.body_exists:
+                length = request.content_length
+                if length is not None and length > MAX_BODY:
+                    return _json_error(413, f"request body over {MAX_BODY} bytes")
+                want = _body_reservation(request)
+                try:
+                    await asyncio.wait_for(self.body_budget.acquire(want), self.s.buffer_wait_s)
+                except TimeoutError:
+                    return _json_error(503, "too many large uploads in progress on this replica; retry later")
+                held = want
+                try:
+                    body = await asyncio.wait_for(_read_body(request), self.s.body_read_timeout_s)
+                except TimeoutError:
+                    return _json_error(408, "request body not received in time")
+                if body is None:
+                    return _json_error(413, f"request body over {MAX_BODY} bytes")
+                if len(body) < held:
+                    self.body_budget.release(held - len(body))
+                    held = len(body)
+            headers = {k: v for k, v in request.headers.items() if k.lower() not in _HOP}
+            url = self.s.upstream + str(request.rel_url)
+            try:
+                async with self._upstream(request.method, url, headers=headers, data=body) as up:
+                    resp = web.StreamResponse(status=up.status)
+                    for k, v in up.headers.items():
+                        if k.lower() not in _HOP:
+                            resp.headers[k] = v
+                    await resp.prepare(request)
+                    async for chunk in up.content.iter_any():
+                        await resp.write(chunk)
+                    await resp.write_eof()
+                    return resp
+            except aiohttp.ClientConnectionError as exc:
+                return _json_error(503, f"engine not reachable: {exc}")
+        finally:
+            self.body_budget.release(held)
 
     async def _post_transcription(self, data: bytes, content_type: str,
                                   t: Timing | None) -> tuple[int, bytes, str]:
@@ -635,14 +666,18 @@ class Proxy:
             if length is not None and length > MAX_BODY:
                 t.status = 413
                 return _json_error(413, f"request body over {MAX_BODY} bytes")
-            want = 2 * (length if length is not None else MAX_BODY)
+            want = 2 * _body_reservation(request)
             try:
                 await asyncio.wait_for(self.body_budget.acquire(want), self.s.buffer_wait_s)
             except TimeoutError:
                 t.status, t.error = 503, "body buffer budget full"
                 return _json_error(503, "too many large uploads in progress on this replica; retry later")
             held = want
-            body = await _read_body(request)
+            try:
+                body = await asyncio.wait_for(_read_body(request), self.s.body_read_timeout_s)
+            except TimeoutError:
+                t.status, t.error = 408, "body read timed out"
+                return _json_error(408, "request body not received in time")
             if body is None:
                 t.status = 413
                 return _json_error(413, f"request body over {MAX_BODY} bytes")

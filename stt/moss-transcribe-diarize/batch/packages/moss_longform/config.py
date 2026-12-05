@@ -54,6 +54,9 @@ class Settings:
     # Content-Length (the body plus the parsed file) before reading, or 200 MB without one,
     # waiting up to buffer_wait_s, then 503. 4 GiB fits 16 concurrent 100 MB uploads plus headroom.
     max_buffered_body_mb: int = 4096
+    # Bounds reading one request body while it holds its body-budget reservation; a stalled
+    # upload gets 408 and frees the reservation. 300 s fits 100 MB at ~2.7 Mbit/s.
+    body_read_timeout_s: float = 300.0
     max_concurrent_decodes: int = 2  # whole-file PCM decodes running at once across requests
     # Audio preparation for chunked requests (blocking work runs on prep_threads threads).
     # prep_parallel decodes long audio as prep_threads integer-second ffmpeg segments in
@@ -115,6 +118,7 @@ def load() -> Settings:
         max_buffered_audio_s=_env_float("MOSS_MAX_BUFFERED_AUDIO_S", 57600.0),
         buffer_wait_s=_env_float("MOSS_BUFFER_WAIT_S", 300.0),
         max_buffered_body_mb=_env_int("MOSS_MAX_BUFFERED_BODY_MB", 4096),
+        body_read_timeout_s=_env_float("MOSS_BODY_READ_TIMEOUT_S", 300.0),
         max_concurrent_decodes=max(1, _env_int("MOSS_MAX_CONCURRENT_DECODES", 2)),
         prep_threads=max(1, _env_int("MOSS_PREP_THREADS", 4)),
         prep_parallel=_env_bool("MOSS_PREP_PARALLEL", False),

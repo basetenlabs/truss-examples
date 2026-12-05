@@ -66,7 +66,13 @@ class FakeOmni:
         app.router.add_get("/v1/models", lambda r: web.json_response({"data": [{"id": "moss"}]}))
         app.router.add_get("/health", lambda r: web.json_response({"status": "ok"}))
         app.router.add_post("/v1/audio/transcriptions", self.transcriptions)
+        app.router.add_post("/v1/echo", self.echo)
         return app
+
+    async def echo(self, request):
+        body = await request.read()
+        self.bodies.append(body)
+        return web.Response(body=body, content_type="application/octet-stream")
 
     async def transcriptions(self, request):
         body = await request.read()
@@ -669,6 +675,115 @@ def test_body_over_max_body_is_413_and_full_body_budget_503s(monkeypatch):
                     assert r.status == 503  # 2 x 100 KB does not fit in the 124 KB left
                 assert proxy.body_budget.used == 900 * 1024 and not proxy.body_budget._waiters
             assert len(fake.bodies) == 1
+        finally:
+            await srv.close()
+            await up.close()
+
+    run(go())
+
+
+def test_passthrough_bodies_share_the_body_budget(monkeypatch):
+    monkeypatch.setattr(server, "MAX_BODY", 400 * 1024)
+
+    async def go():
+        fake = FakeOmni()
+        up = TestServer(fake.app())
+        await up.start_server()
+        proxy = Proxy(replace(Settings(), upstream=str(up.make_url("")).rstrip("/"), speaker_link="none",
+                              max_buffered_body_mb=1, buffer_wait_s=0.1))  # fmt: skip
+        srv = TestServer(proxy.app())
+        await srv.start_server()
+        import aiohttp
+
+        try:
+            url = str(srv.make_url("/v1/echo"))
+            async with aiohttp.ClientSession() as client:
+                async with client.post(url, data=b"\0" * (500 * 1024)) as r:
+                    assert r.status == 413
+                async def chunked():
+                    for _ in range(5):
+                        yield b"\1" * (100 * 1024)
+
+                async with client.post(url, data=chunked()) as r:
+                    assert r.status == 413  # no Content-Length: capped while reading
+                async with client.post(url, data=b"x" * (200 * 1024)) as r:
+                    assert r.status == 200 and await r.read() == b"x" * (200 * 1024)
+                assert proxy.body_budget.used == 0.0
+                await proxy.body_budget.acquire(900 * 1024)  # other requests' bodies
+                async with client.post(url, data=b"y" * (200 * 1024)) as r:
+                    assert r.status == 503  # 200 KB does not fit in the 124 KB left
+                async with client.get(str(srv.make_url("/health"))) as r:
+                    assert r.status == 200  # bodyless requests never wait on the budget
+                assert proxy.body_budget.used == 900 * 1024 and not proxy.body_budget._waiters
+            assert fake.bodies == [b"x" * (200 * 1024)]
+        finally:
+            await srv.close()
+            await up.close()
+
+    run(go())
+
+
+def test_stalled_bodies_get_408_and_release_the_body_budget():
+    async def go():
+        fake = FakeOmni()
+        up = TestServer(fake.app())
+        await up.start_server()
+        proxy = Proxy(replace(Settings(), upstream=str(up.make_url("")).rstrip("/"), speaker_link="none",
+                              body_read_timeout_s=0.2))  # fmt: skip
+        srv = TestServer(proxy.app())
+        await srv.start_server()
+        import aiohttp
+
+        async def stalled():
+            yield b"\1" * 1024
+            await asyncio.sleep(5)  # a slow-drip caller holding its reservation
+            yield b"\1"
+
+        try:
+            async with aiohttp.ClientSession() as client:
+                for path in ("/v1/echo", "/v1/audio/transcriptions"):
+                    async with client.post(str(srv.make_url(path)), data=stalled()) as r:
+                        assert r.status == 408, path
+                    assert proxy.body_budget.used == 0.0 and not proxy.body_budget._waiters
+            assert fake.bodies == []
+        finally:
+            await srv.close()
+            await up.close()
+
+    run(go())
+
+
+def test_gzip_bodies_reserve_and_cap_decoded_size(monkeypatch):
+    import gzip
+
+    monkeypatch.setattr(server, "MAX_BODY", 400 * 1024)
+
+    async def go():
+        fake = FakeOmni()
+        up = TestServer(fake.app())
+        await up.start_server()
+        proxy = Proxy(replace(Settings(), upstream=str(up.make_url("")).rstrip("/"), speaker_link="none",
+                              max_buffered_body_mb=1, buffer_wait_s=0.1))  # fmt: skip
+        srv = TestServer(proxy.app())
+        await srv.start_server()
+        import aiohttp
+
+        gz = {"Content-Encoding": "gzip"}
+        try:
+            echo, tx = str(srv.make_url("/v1/echo")), str(srv.make_url("/v1/audio/transcriptions"))
+            async with aiohttp.ClientSession(auto_decompress=False) as client:
+                async with client.post(echo, data=gzip.compress(b"\0" * (500 * 1024)), headers=gz) as r:
+                    assert r.status == 413  # decoded size counts against MAX_BODY
+                async with client.post(echo, data=gzip.compress(b"x" * (200 * 1024)), headers=gz) as r:
+                    assert r.status == 200 and await r.read() == b"x" * (200 * 1024)
+                assert proxy.body_budget.used == 0.0
+                await proxy.body_budget.acquire(700 * 1024)
+                async with client.post(echo, data=gzip.compress(b"y" * (200 * 1024)), headers=gz) as r:
+                    assert r.status == 503  # reserves MAX_BODY, not the ~1 KB encoded length
+                async with client.post(tx, data=gzip.compress(b"z" * 1024), headers=gz) as r:
+                    assert r.status == 503  # reserves 2 * MAX_BODY
+                assert proxy.body_budget.used == 700 * 1024 and not proxy.body_budget._waiters
+            assert fake.bodies == [b"x" * (200 * 1024)]
         finally:
             await srv.close()
             await up.close()
