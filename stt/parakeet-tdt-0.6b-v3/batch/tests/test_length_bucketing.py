@@ -106,9 +106,35 @@ def test_zero_padding_cap_changes_nothing():
 
 
 def test_real_cap_is_max_batch_size():
-    # This preset has no per-length memory cap.
+    # With LONG_AUDIO_BATCH_SECONDS off (0, this module's environment) there is
+    # no per-length cap.
+    assert mm.LONG_AUDIO_BATCH_SECONDS == 0
     assert mm.Model._length_batch_cap(0.0) == mm.MAX_BATCH_SIZE
     assert mm.Model._length_batch_cap(1440.0) == mm.MAX_BATCH_SIZE
+
+
+@pytest.mark.parametrize(
+    "longest, cap",
+    [
+        (0.0, 4),  # short clips fill MAX_BATCH_SIZE (4 here)
+        (60.0, 4),  # the cap starts above 60 s
+        (300.0, 4),  # 2600 // 300 = 8, still bounded by MAX_BATCH_SIZE
+        (900.0, 2),
+        (1300.0, 2),
+        (1304.0, 1),
+        (1804.0, 1),  # one 30-min clip per batch
+        (3600.0, 1),  # never below one
+    ],
+)
+def test_long_audio_batch_cap(monkeypatch, longest, cap):
+    monkeypatch.setattr(mm, "LONG_AUDIO_BATCH_SECONDS", 2600.0)
+    assert mm.Model._length_batch_cap(longest) == cap
+
+
+def test_long_audio_cap_keeps_30_min_clips_apart(monkeypatch):
+    monkeypatch.setattr(mm, "LONG_AUDIO_BATCH_SECONDS", 2600.0)
+    lengths = [1803.6, 1803.9, 1804.1, 1803.4]
+    assert mm._closest_length_batch(lengths, mm.Model._length_batch_cap) == [0]
 
 
 def _job(seconds, *, timestamps=False):

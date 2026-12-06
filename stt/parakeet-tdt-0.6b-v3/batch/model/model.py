@@ -383,6 +383,51 @@ ENCODER_GRAPH_STEP_SECONDS = float(os.environ.get("ENCODER_GRAPH_STEP_SECONDS", 
 # even longer input still runs (eagerly), but rebuilds the table, and every later
 # batch then runs eagerly too: each replay checks the table has not moved.
 ENCODER_POS_TABLE_SECONDS = float(os.environ.get("ENCODER_POS_TABLE_SECONDS", "1440"))
+
+# Long audio, off at 0. A batch whose longest clip is longer than this many seconds
+# (direct path or timestamps; see _infer_long_timestamps) runs through a second copy
+# of the encoder that uses local attention (NeMo rel_pos_local_attn,
+# LONG_AUDIO_ATTENTION_CONTEXT frames each side), the
+# model card's setting for audio past full attention's ~24 min. The copy is built
+# once at load (about 1.2 GB in bfloat16) so the serving encoder, and the CUDA
+# graphs captured from it, never change.
+LONG_AUDIO_LOCAL_ATTENTION_SECONDS = float(
+    os.environ.get("LONG_AUDIO_LOCAL_ATTENTION_SECONDS", "0")
+)
+LONG_AUDIO_ATTENTION_CONTEXT = int(os.environ.get("LONG_AUDIO_ATTENTION_CONTEXT", "128"))
+# Long-clip batch cap, off at 0. With length bucketing, a batch whose longest clip
+# is over 60 s holds at most max(1, LONG_AUDIO_BATCH_SECONDS // longest) clips.
+# NeMo 3.0.0's subsampling splits a batch above 2**31 / 256 * 4 input elements
+# (about 2,621 s of audio in one batch) by batch, and when that is impossible falls
+# back to a split by channel that only handles one row: a batch of several 30-min
+# clips fails with "expected input[1, 7, ...] to have 1 channels".
+LONG_AUDIO_BATCH_SECONDS = float(os.environ.get("LONG_AUDIO_BATCH_SECONDS", "0"))
+# Debug knobs for the long-audio fault, both default to the shipped behavior.
+# DECODER_CUDA_GRAPHS=false decodes with NeMo's eager label-looping loop instead of
+# its CUDA graph (set REQUIRE_FULL_CUDA_GRAPH=false with it). ENCODER_OUTPUT_CHECK
+# logs, for each direct-path batch whose longest clip is over 60 s, the encoder
+# output's non-finite count and largest magnitude (one device sync per such batch).
+DECODER_CUDA_GRAPHS = _env_flag("DECODER_CUDA_GRAPHS", True)
+# Long-audio decoder, off at 0. A batch whose longest clip is longer than this many
+# seconds (direct path or timestamps) is decoded by NeMo's eager label-looping loop
+# instead of its full CUDA graph. The graph decoder hit an illegal memory access on 30-min
+# clips (#1456 exec 1); the eager loop decoded the same clips cleanly (exec 3).
+# The graph and its state stay as they are, so the next short batch replays it.
+LONG_AUDIO_EAGER_DECODER_SECONDS = float(os.environ.get("LONG_AUDIO_EAGER_DECODER_SECONDS", "0"))
+if LONG_AUDIO_EAGER_DECODER_SECONDS < 0:
+    raise ValueError("LONG_AUDIO_EAGER_DECODER_SECONDS must be >= 0")
+ENCODER_OUTPUT_CHECK = _env_flag("ENCODER_OUTPUT_CHECK", False)
+# Bench-only debug switch, off by default: handle every request as if it set
+# "timestamps": true. b10-bench's baseten_predict client always sends
+# "timestamps": false, so this is how a bench exercises the timestamps path.
+FORCE_TIMESTAMPS = _env_flag("FORCE_TIMESTAMPS", False)
+if LONG_AUDIO_LOCAL_ATTENTION_SECONDS < 0 or LONG_AUDIO_ATTENTION_CONTEXT < 1:
+    raise ValueError(
+        "LONG_AUDIO_LOCAL_ATTENTION_SECONDS must be >= 0 and "
+        "LONG_AUDIO_ATTENTION_CONTEXT >= 1"
+    )
+if LONG_AUDIO_BATCH_SECONDS < 0:
+    raise ValueError("LONG_AUDIO_BATCH_SECONDS must be >= 0")
 # Debug, off at 0: for the first GRAPH_PARITY_BATCHES graphed batches, also run the
 # unpadded batch eagerly and log how many transcripts differ. Doubles that GPU work.
 GRAPH_PARITY_BATCHES = int(os.environ.get("GRAPH_PARITY_BATCHES", "0"))
@@ -536,7 +581,7 @@ class ParakeetMetrics:
         )
         self.encoder_batches = {
             path: encoder_batches.labels(**self._identity_labels, path=path)
-            for path in ("graph", "eager")
+            for path in ("graph", "eager", "local")
         }
 
     def observe_latency(self, phase: str, duration_seconds: float):
@@ -630,6 +675,15 @@ def _closest_length_batch(lengths, max_batch_size_for, min_padding_efficiency=0.
         longest = candidate_longest
         total = candidate_total
     return sorted(chosen)
+
+
+def _long_audio_batch_cap(longest_seconds: float) -> int:
+    """Most clips one length-bucketed batch may hold when its longest clip is
+    longest_seconds: MAX_BATCH_SIZE, or with LONG_AUDIO_BATCH_SECONDS set and a
+    longest clip over 60 s, LONG_AUDIO_BATCH_SECONDS // longest (at least 1)."""
+    if LONG_AUDIO_BATCH_SECONDS <= 0 or longest_seconds <= 60:
+        return MAX_BATCH_SIZE
+    return max(1, min(MAX_BATCH_SIZE, int(LONG_AUDIO_BATCH_SECONDS // longest_seconds)))
 
 
 def _graph_batch_sizes(batch_sizes, max_batch_size: int) -> tuple:
@@ -1135,6 +1189,7 @@ class Model:
         self._admitting_lock = threading.Lock()
         self._http = None
         self._graphs = None
+        self._long_encoder = None
         # Load-time cfg.decoding and the decoding object the direct path serves with
         # (see _ensure_serving_decoding); None until load() snapshots them.
         self._decoding_cfg = None
@@ -1311,6 +1366,7 @@ class Model:
             f"pipeline_overlap={PIPELINE_OVERLAP}"
         )
         self._log_decoder_graph_mode("load", enforce=False)
+        self._check_eager_decoder_hook()
         if ENCODER_CUDA_GRAPHS:
             # After the PRECISION_MODE cast, the cuDNN setting and the featurizer's
             # dither/pad_to, so graphs record exactly the serving computation, and
@@ -1324,6 +1380,16 @@ class Model:
         # rebuilds the decoding object, dropping the decoder CUDA graph warmup
         # captured. Snapshot the decoding setup so _restore_decoding() can rebuild
         # it and warm it again.
+        if LONG_AUDIO_LOCAL_ATTENTION_SECONDS > 0:
+            self._build_long_encoder()
+        if not DECODER_CUDA_GRAPHS:
+            from omegaconf import open_dict
+
+            decoding_cfg = copy.deepcopy(self._model.cfg.decoding)
+            with open_dict(decoding_cfg):
+                decoding_cfg.greedy.use_cuda_graph_decoder = False
+            self._model.change_decoding_strategy(decoding_cfg, verbose=False)
+            LOGGER.info("Parakeet TDT decoder CUDA graphs off (DECODER_CUDA_GRAPHS=false)")
         self._decoding_cfg = copy.deepcopy(self._model.cfg.decoding)
         self._serving_decoding = self._model.decoding
         self._warmup()
@@ -1515,7 +1581,7 @@ class Model:
         try:
             try:
                 audio_bytes = self._decode_audio_input(request)
-                with_timestamps = bool(request.get("timestamps", False))
+                with_timestamps = FORCE_TIMESTAMPS or bool(request.get("timestamps", False))
                 waveform = self._decode_waveform(audio_bytes)
                 duration_seconds = waveform.shape[0] / AUDIO_SAMPLE_RATE_HZ
                 job = {
@@ -1948,10 +2014,10 @@ class Model:
         return job
 
     @staticmethod
-    def _length_batch_cap(_longest_seconds: float) -> int:
-        # This preset has no per-length memory cap; every batch may reach
-        # MAX_BATCH_SIZE, as in the coarse-bucket batcher.
-        return MAX_BATCH_SIZE
+    def _length_batch_cap(longest_seconds: float) -> int:
+        # Short clips may fill MAX_BATCH_SIZE, as in the coarse-bucket batcher;
+        # long ones are capped by LONG_AUDIO_BATCH_SECONDS when it is set.
+        return _long_audio_batch_cap(longest_seconds)
 
     @staticmethod
     def _length_compatible(first, candidate) -> bool:
@@ -1990,6 +2056,8 @@ class Model:
         with torch.inference_mode(), _autocast():
             if direct:
                 return self._infer_direct(waveforms)
+            if with_timestamps and self._is_long_audio(waveforms):
+                return self._infer_long_timestamps(waveforms)
             try:
                 return self._model.transcribe(
                     waveforms,
@@ -2014,14 +2082,30 @@ class Model:
         encoded, encoded_length, path = self._encode(waveforms)
         if _TIMING_STATE["serving"]:
             PARAKEET_METRICS.encoder_batches[path].inc()
+        if ENCODER_OUTPUT_CHECK and max(w.shape[0] for w in waveforms) > 60 * AUDIO_SAMPLE_RATE_HZ:
+            finite = torch.isfinite(encoded)
+            LOGGER.info(
+                "Parakeet encoder output check: "
+                f"path={path}, rows={len(waveforms)}, frames={encoded.shape[-1]}, "
+                f"max_audio_s={max(w.shape[0] for w in waveforms) / AUDIO_SAMPLE_RATE_HZ:.2f}, "
+                f"nonfinite={int((~finite).sum().item())}, "
+                f"max_abs={float(torch.nan_to_num(encoded.float().abs(), nan=0.0, posinf=0.0, neginf=0.0).max().item()):.4g}"
+            )
         if timing:
             torch.cuda.synchronize()
             encoded_at = time.perf_counter()
-        hypotheses = self._model.decoding.rnnt_decoder_predictions_tensor(
-            encoder_output=encoded,
-            encoded_lengths=encoded_length,
-            return_hypotheses=True,
-        )
+        with self._eager_decoder_if_long(waveforms):
+            hypotheses = self._model.decoding.rnnt_decoder_predictions_tensor(
+                encoder_output=encoded,
+                encoded_lengths=encoded_length,
+                return_hypotheses=True,
+            )
+        if ENCODER_OUTPUT_CHECK and max(w.shape[0] for w in waveforms) > 60 * AUDIO_SAMPLE_RATE_HZ:
+            LOGGER.info(
+                "Parakeet decoder output check: "
+                f"path={path}, frames={encoded.shape[-1]}, tokens="
+                f"{[0 if getattr(h, 'y_sequence', None) is None else len(h.y_sequence) for h in hypotheses]}"
+            )
         if timing:
             torch.cuda.synchronize()
             _TIMING_STATE["batches"] += 1
@@ -2040,12 +2124,176 @@ class Model:
         """Preprocessor + encoder for one batch: the captured graph when one fits,
         else eager on the batch padded to its longest clip. Returns
         (encoded, encoded_length, path) with path "graph" or "eager"."""
+        if self._long_encoder is not None and (
+            max(w.shape[0] for w in waveforms)
+            > LONG_AUDIO_LOCAL_ATTENTION_SECONDS * AUDIO_SAMPLE_RATE_HZ
+        ):
+            encoded, encoded_length = self._local_attention_encode(waveforms)
+            return encoded, encoded_length, "local"
         if self._graphs is not None:
             graphed = self._graphs.run(waveforms)
             if graphed is not None:
                 return (*graphed, "graph")
         encoded, encoded_length = self._eager_encode(waveforms)
         return encoded, encoded_length, "eager"
+
+    def _is_long_audio(self, waveforms) -> bool:
+        """Whether the batch's longest clip passes an enabled long-audio threshold:
+        LONG_AUDIO_LOCAL_ATTENTION_SECONDS (when the local-attention encoder was
+        built) or LONG_AUDIO_EAGER_DECODER_SECONDS."""
+        thresholds = []
+        if self._long_encoder is not None:
+            thresholds.append(LONG_AUDIO_LOCAL_ATTENTION_SECONDS)
+        if LONG_AUDIO_EAGER_DECODER_SECONDS > 0:
+            thresholds.append(LONG_AUDIO_EAGER_DECODER_SECONDS)
+        if not thresholds:
+            return False
+        longest = max(w.shape[0] for w in waveforms)
+        return longest > min(thresholds) * AUDIO_SAMPLE_RATE_HZ
+
+    def _infer_long_timestamps(self, waveforms):
+        """A timestamps batch past a long-audio threshold, without NeMo's transcribe().
+
+        transcribe() always runs the full-attention encoder and the decoder's CUDA
+        graph, the two things that fault (30 min) or run out of memory (1 h) on long
+        audio. This runs the direct path's long-audio encode and decoder choice
+        instead, with what transcribe(timestamps=True) adds around them: the
+        compute_timestamps=True decoding (the same object transcribe() would build
+        and leave on the model; the next direct-path batch restores the serving
+        one), dither and pad_to at 0, and NeMo's frame-to-seconds conversion, so the
+        response's "word" / "segment" entries keep transcribe()'s format.
+        """
+        from nemo.collections.asr.parts.utils.timestamp_utils import (
+            process_timestamp_outputs,
+        )
+
+        self._use_timestamps_decoding()
+        started_at = time.monotonic()
+        with self._featurizer_for_inference():
+            if self._long_encoder is not None and (
+                max(w.shape[0] for w in waveforms)
+                > LONG_AUDIO_LOCAL_ATTENTION_SECONDS * AUDIO_SAMPLE_RATE_HZ
+            ):
+                encoded, encoded_length = self._local_attention_encode(waveforms)
+                path = "local"
+            else:
+                encoded, encoded_length = self._eager_encode(waveforms)
+                path = "eager"
+        with self._eager_decoder_if_long(waveforms):
+            hypotheses = self._model.decoding.rnnt_decoder_predictions_tensor(
+                encoder_output=encoded,
+                encoded_lengths=encoded_length,
+                return_hypotheses=True,
+            )
+        del encoded, encoded_length
+        hypotheses = process_timestamp_outputs(
+            hypotheses,
+            self._model.encoder.subsampling_factor,
+            self._model.cfg["preprocessor"]["window_stride"],
+        )
+        words = [(h.timestamp or {}).get("word") or [] for h in hypotheses]
+        LOGGER.info(
+            "Parakeet long-audio timestamps batch: "
+            f"encoder={path}, rows={len(waveforms)}, "
+            f"max_audio_s={max(w.shape[0] for w in waveforms) / AUDIO_SAMPLE_RATE_HZ:.2f}, "
+            f"words={[len(w) for w in words]}, "
+            f"last_word_end_s={[round(float(w[-1]['end']), 2) if w else None for w in words]}, "
+            f"elapsed_s={time.monotonic() - started_at:.2f}"
+        )
+        return hypotheses
+
+    def _use_timestamps_decoding(self):
+        """Put a compute_timestamps=True decoding on the model, as NeMo's
+        transcribe(timestamps=True) does: rebuilt only when the current config
+        does not already compute timestamps."""
+        from omegaconf import open_dict
+
+        decoding_cfg = self._model.cfg.decoding
+        if decoding_cfg.get("compute_timestamps", None) is not True:
+            with open_dict(decoding_cfg):
+                decoding_cfg.compute_timestamps = True
+            self._model.change_decoding_strategy(decoding_cfg, verbose=False)
+
+    @contextlib.contextmanager
+    def _featurizer_for_inference(self):
+        """dither 0 and pad_to 0 for one pass, as transcribe() sets them; restored
+        after. A no-op with PARAKEET_DIRECT_FORWARD, which sets both at load."""
+        featurizer = getattr(getattr(self._model, "preprocessor", None), "featurizer", None)
+        saved = {
+            name: getattr(featurizer, name)
+            for name in ("dither", "pad_to")
+            if featurizer is not None and hasattr(featurizer, name)
+        }
+        for name in saved:
+            setattr(featurizer, name, 0.0 if name == "dither" else 0)
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                setattr(featurizer, name, value)
+
+    @contextlib.contextmanager
+    def _eager_decoder_if_long(self, waveforms):
+        """LONG_AUDIO_EAGER_DECODER_SECONDS: decode a long batch with NeMo's eager
+        label-looping loop. The label-looping computer picks its CUDA-graph path only
+        while cuda_graphs_mode is set, so clearing it for this one call, and putting
+        it back after, leaves the captured graph and its state untouched."""
+        computer = getattr(getattr(self._model.decoding, "decoding", None), "decoding_computer", None)
+        if (
+            LONG_AUDIO_EAGER_DECODER_SECONDS <= 0
+            or computer is None
+            or getattr(computer, "cuda_graphs_mode", None) is None
+            or max(w.shape[0] for w in waveforms)
+            <= LONG_AUDIO_EAGER_DECODER_SECONDS * AUDIO_SAMPLE_RATE_HZ
+        ):
+            yield
+            return
+        mode = computer.cuda_graphs_mode
+        computer.cuda_graphs_mode = None
+        try:
+            yield
+        finally:
+            computer.cuda_graphs_mode = mode
+
+    def _local_attention_encode(self, waveforms):
+        """Preprocessor + the local-attention encoder copy (LONG_AUDIO_LOCAL_ATTENTION_SECONDS),
+        mirroring EncDecRNNTModel.forward() in eval mode."""
+        import torch
+
+        signals, lengths = _stack_waveforms(
+            waveforms, max(waveform.shape[0] for waveform in waveforms)
+        )
+        features, feature_lengths = self._model.preprocessor(
+            input_signal=torch.from_numpy(signals).to(device="cuda"),
+            length=torch.from_numpy(lengths).to(device="cuda"),
+        )
+        return self._long_encoder(audio_signal=features, length=feature_lengths)
+
+    def _build_long_encoder(self):
+        """The local-attention encoder copy for LONG_AUDIO_LOCAL_ATTENTION_SECONDS."""
+        import torch
+
+        started_at = time.monotonic()
+        encoder = copy.deepcopy(self._model.encoder)
+        dtype = next(encoder.parameters()).dtype
+        context_frames = LONG_AUDIO_ATTENTION_CONTEXT
+        encoder.change_attention_model(
+            self_attention_model="rel_pos_local_attn",
+            att_context_size=[context_frames, context_frames],
+            update_config=False,
+            device=torch.device("cuda"),
+        )
+        # change_attention_model builds the new attention layers in float32; cast
+        # them to the serving dtype and rebuild the positional table in it.
+        encoder.to(dtype=dtype)
+        encoder.set_max_audio_length(encoder.max_audio_length)
+        encoder.eval()
+        self._long_encoder = encoder
+        LOGGER.info(
+            "Parakeet long-audio encoder ready: attention=rel_pos_local_attn, "
+            f"context_frames={context_frames}, threshold_s={LONG_AUDIO_LOCAL_ATTENTION_SECONDS:g}, "
+            f"dtype={dtype}, elapsed_s={time.monotonic() - started_at:.1f}"
+        )
 
     def _eager_encode(self, waveforms):
         import torch
@@ -2188,6 +2436,21 @@ class Model:
             f"Parakeet warmup complete: durations={durations}, "
             f"batch_size={WARMUP_BATCH_SIZE}"
         )
+
+    def _check_eager_decoder_hook(self):
+        """_eager_decoder_if_long relies on NeMo's decoding computer exposing
+        cuda_graphs_mode. If a NeMo upgrade renames or drops it, long batches would
+        silently stay on the graph decoder, so say so once at load."""
+        if LONG_AUDIO_EAGER_DECODER_SECONDS <= 0:
+            return
+        decoder = getattr(getattr(self._model, "decoding", None), "decoding", None)
+        computer = getattr(decoder, "decoding_computer", None)
+        if computer is None or not hasattr(computer, "cuda_graphs_mode"):
+            LOGGER.warning(
+                "LONG_AUDIO_EAGER_DECODER_SECONDS is set, but NeMo's decoding computer "
+                f"({type(computer).__name__}) has no cuda_graphs_mode attribute: long "
+                "batches will NOT switch to the eager decoder"
+            )
 
     def _log_decoder_graph_mode(self, phase: str, *, enforce: bool):
         decoder = getattr(getattr(self._model, "decoding", None), "decoding", None)

@@ -76,6 +76,24 @@ environment_variables:
   # overlapped encode/decode path (#926, model/model.py), which lifted audio
   # xRT 11.4% (run 39767116873) and 6.4% (run 39777023292) on this model.
   PIPELINE_OVERLAP: "false"
+  # Long audio (Model Scout 30-min crash study, #1456). With full attention, 30-min
+  # clips crashed the replica (CUDA illegal memory access in the TDT decoder's CUDA
+  # graph, after the encoder ran full attention past the model's ~24 min limit) and
+  # 1-h clips ran out of memory (a 60 GiB attention matrix). Batches longer than 24 min
+  # now use a local-attention copy of the encoder (+-128 frames, the model card's
+  # long-audio setting), and long clips are capped at 2,600 s of audio per batch, which
+  # keeps NeMo's subsampling from a split path that fails on more than one row.
+  # Exec 1 (run 45229534657): 30-min c1 0 errors at 438 RTFx and 1-h c1 0 errors at
+  # 480 RTFx, against 5% / 100% errors with full attention.
+  LONG_AUDIO_LOCAL_ATTENTION_SECONDS: "1440"
+  LONG_AUDIO_BATCH_SECONDS: "2600"
+  # The fault itself is in the graph decoder: on the same 30-min clip with finite
+  # encoder output (max |x| 0.21), the graph decoder faulted and NeMo's eager
+  # label-looping loop decoded it (9,501 tokens; exec 3, run 45247305282). Batches
+  # past 24 min skip the graph; shorter ones still replay it. Kept on for reliability
+  # over the graph decoder's ~3x long-audio throughput. Timestamp requests past 24 min
+  # skip NeMo transcribe() and take the same local-attention + eager-decoder path.
+  LONG_AUDIO_EAGER_DECODER_SECONDS: "1440"
 
 # Weights are pre-fetched and mounted, so the server never downloads from HF at
 # request time. The .nemo checkpoint in the repo is what model/model.py loads.

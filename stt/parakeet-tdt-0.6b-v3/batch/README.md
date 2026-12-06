@@ -174,6 +174,67 @@ Well, I don't wish to see it any more, observed Phoebe, turning away her eyes. I
 - Bench: `baseten_predict` → `perf.stt_transcription` + `quality.stt_transcription`.
 - License: CC-BY-4.0 (attribution required).
 
+## Long audio
+
+Audio longer than 24 minutes takes a different path. Before this change, 30-minute files crashed the
+replica and 1-hour files failed (Model Scout study, [#1456](https://github.com/basetenlabs/model-registry/pull/1456)):
+
+- **30-minute files** raised `CUDA error: an illegal memory access` inside NeMo 3.0.0's CUDA-graph
+  TDT decoder (`full_graph.replay()`, named with `CUDA_LAUNCH_BLOCKING=1`). The error is sticky, so
+  the replica exited and restarted. The same clip faulted at the same point on every deployment and
+  on two clusters. Its encoder output was finite and ordinary (largest magnitude 0.21), and NeMo's
+  eager decoding loop decoded it to 9,501 tokens. Pre-building the positional table or the decoder's
+  graph state for 1 hour did not help.
+- **1-hour files** ran out of GPU memory: full attention over 45,000 frames needs a 60 GiB score
+  matrix.
+- **Several 30-minute files in one batch** failed in NeMo's subsampling: it can split an oversized
+  batch only by rows, then falls back to a split by channel that handles one row ("expected
+  input[1, 7, ...] to have 1 channels").
+
+The defaults now route around all three:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `LONG_AUDIO_LOCAL_ATTENTION_SECONDS` | `1440` | A batch longer than 24 min runs through a second copy of the encoder with local attention (±128 frames, about ±10 s), the model card's long-audio setting. The copy is built at load (+1.2 GiB); the serving encoder and its CUDA graphs are unchanged. |
+| `LONG_AUDIO_EAGER_DECODER_SECONDS` | `1440` | A batch longer than 24 min is decoded by NeMo's eager loop instead of the decoder's CUDA graph. Shorter batches still replay the graph. |
+| `LONG_AUDIO_BATCH_SECONDS` | `2600` | With length bucketing, a batch whose longest clip is over 60 s holds at most `2600 // longest` clips (one 30-min clip, two 20-min clips). |
+
+Timestamp requests (`"timestamps": true`) take the same path. Below the thresholds they still go
+through NeMo's `transcribe(timestamps=True)`; past them they skip `transcribe()`, which always runs
+the full-attention encoder and the decoder's CUDA graph, and run the long-audio encoder and eager
+decoder with `transcribe()`'s timestamp decoding and its frame-to-seconds conversion, so the
+`word` / `segment` entries keep the same format.
+
+`0` turns each off. `ENCODER_OUTPUT_CHECK=true`, `DECODER_CUDA_GRAPHS=false` and `FORCE_TIMESTAMPS=true`
+(every request handled as `"timestamps": true`, for benches whose client cannot ask) are debug switches.
+
+Measured on RTX PRO 6000, all on ali-ue1. "Before" is this build with the three settings at `0`
+(exec 3, run 45247305282). "Graph decoder" is local attention with the decoder graph kept (same run).
+"Shipped" is the defaults above (exec 4, run 45262520293). Every "Graph decoder" and "Shipped" cell
+had 0 errors.
+
+| | Before | Graph decoder | Shipped |
+| --- | --- | --- | --- |
+| podcast-30min c1 | crash, replica restarts | 450 RTFx, server p90 4.1 s | 292 RTFx, server p90 5.9 s |
+| podcast-30min c8 | crash | 1,357 RTFx, p90 10.2 s | 442 RTFx, p90 32.7 s |
+| podcast-1hr c1 | out of memory, 100% errors | 480 RTFx, p90 6.7 s | 300 RTFx, p90 11.2 s |
+| podcast-1hr c8 | out of memory | 1,380 RTFx, p90 20.2 s | 465 RTFx, p90 62.0 s |
+| pipecat c32 | 875 RTFx, p90 153 ms | 880 RTFx, p90 153 ms | 815 RTFx, p90 155 ms |
+| WER pipecat / mu-bench (250 each) | 3.19% / 22.27% | 3.19% / 22.30% | 3.22% / 22.27% |
+| WER tedlium-longform (4 talks, up to 25 min) | 3.63% | 3.68% | 3.58% |
+
+Short clips never reach the new paths: the pipecat and mu-bench gaps are run-to-run noise (the
+exec 4 pipecat cell ran on a different deployment). One TED talk is over 24 min and moves to local
+attention. The eager decoder costs long audio about a third of its throughput at c1 and two thirds at
+c8, because each long batch holds one clip and NeMo's eager loop runs on the host. It is the default
+because it is the only setting with direct evidence against the fault: with full attention and the
+eager decoder (`LONG_AUDIO_LOCAL_ATTENTION_SECONDS=0`, exec 4), 52 30-minute requests at c1 and c8
+had 0 errors, while the graph decoder faulted on the same clip in every run. Local attention with
+the graph decoder served 720 long requests across execs 1-3 with no server-side error (one
+client-side error in exec 2), but why it avoids the fault is not known. Set
+`LONG_AUDIO_EAGER_DECODER_SECONDS=0` to take its 3x long-audio throughput at that risk; the
+reviewer chose to keep the eager decoder and prioritize reliability.
+
 ## Startup
 
 `ENCODER_GRAPH_STEP_SECONDS` is `"2"`: the encoder graphs are captured every 2 s of audio length
