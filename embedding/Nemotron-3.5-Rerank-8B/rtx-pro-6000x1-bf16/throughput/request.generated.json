@@ -1,0 +1,9 @@
+{
+  "model": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+  "query": "What is NVIDIA NeMo Framework?",
+  "texts": [
+    "NeMo Framework offers comprehensive functionalities for developing both LLMs and Multimodal Models.",
+    "A biological foundation model designed to analyze and generate DNA, RNA, and protein sequences."
+  ],
+  "raw_scores": true
+}

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "rtx-pro-6000",
+    "count": 1
+  },
+  "quantization": {
+    "name": "bf16",
+    "status": "sourced",
+    "evidence": "hf-safetensors-dtypes",
+    "checkpoint": {
+      "repository": "nvidia/Nemotron-3.5-Rerank-8B-BF16",
+      "revision": "39aa01525864f736e63f1d5742fc4cf59e754abd"
+    }
+  },
+  "engine": {
+    "kind": "bei",
+    "backend": "nvidia",
+    "version": "baseten/bei:v3.0.2-6efed7534b00-nvidia@sha256:f9d715e38452b84f041ef6dc1ac0a261ed22d5af13abd6acacfae384bfb68fcf"
+  },
+  "limits": [
+    {
+      "reason": "Weights are the BF16 checkpoint; BEI v3 quantizes MLP projections to NVFP4 at startup (bei.configuration[].quantization: nvfp4), which needs a Blackwell GPU. Scores can differ from the BF16 checkpoint."
+    },
+    {
+      "reason": "raw_scores: true is required. This is a single-class sequence classifier, whose softmax would return a constant 1.0."
+    },
+    {
+      "reason": "The checkpoint documents a 32768-token context; the 8192-token configuration is a batch budget with automatic truncation."
+    },
+    {
+      "reason": "/rerank takes text documents. Image documents go to /v1/classify as query/document messages with use_activation: false."
+    }
+  ]
+}
