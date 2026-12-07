@@ -10,7 +10,7 @@
     "evidence": "hf-safetensors-dtypes",
     "checkpoint": {
       "repository": "pipecat-ai/phonellm-max-alpha-2",
-      "revision": "e7c4cdb96e2682259f73c6ed979178a5bb7d13cf"
+      "revision": "5b4e69cf1c98f6539379584574eff7c0e0a0b3fb"
     }
   },
   "engine": {

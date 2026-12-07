@@ -26,7 +26,7 @@ base_image:
 weights:
   # Final release repo, pinned to main of pipecat-ai/phonellm-max-alpha-2 on 2026-10-15
   # Downloaded anonymously; the pinned revision must be public.
-  - source: "hf://pipecat-ai/phonellm-max-alpha-2@e7c4cdb96e2682259f73c6ed979178a5bb7d13cf"
+  - source: "hf://pipecat-ai/phonellm-max-alpha-2@5b4e69cf1c98f6539379584574eff7c0e0a0b3fb"
     mount_location: "/app/checkpoint/model"
 docker_server:
   # Serving contract (study.json): BF16, max len = checkpoint native 1048576 (no --context-length; the published benchmarks ran with a 32768 cap), thinking ON by default (enable_thinking true, truncate_history_thinking false) with the

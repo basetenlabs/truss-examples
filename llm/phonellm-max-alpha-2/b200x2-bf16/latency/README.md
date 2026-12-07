@@ -1,13 +1,17 @@
 # PhoneLLM Max Alpha 2 — latency preset (DRAFT, sglang)
 
-**Draft from the Model Scout `phonellm-alpha-2` study.** Listed in `catalog.yaml` as `phonellm-max-alpha-2`; do not merge until the final checkpoint and model card are released.
+**Draft from the Model Scout `phonellm-alpha-2` study.** Listed in `catalog.yaml` as `phonellm-max-alpha-2`.
 License: the final `pipecat-ai/phonellm-max-alpha-2` card and bundled `LICENSE.txt` (2026-10-15) declare OpenMDW 1.1, matching the base model. rc3 was under NVIDIA's evaluation-only license; the pinned release uses OpenMDW 1.1.
 
-- Checkpoint: `pipecat-ai/phonellm-max-alpha-2` @ `e7c4cdb96e2682259f73c6ed979178a5bb7d13cf` (final release; main on
+- Checkpoint: `pipecat-ai/phonellm-max-alpha-2` @ `5b4e69cf1c98f6539379584574eff7c0e0a0b3fb` (final release; main on
   2026-10-15). This preset downloads weights anonymously and requires the pinned revision to be public.
-  All 58 safetensors shards, config.json, tokenizer files and chat_template.jinja are byte-identical to `daily-co/phonellm-max-alpha-2` @ `63f1303`
+  Re-pinned 2026-12-04 from `e7c4cdb`, which no longer exists on Hugging Face (the repo history was rewritten on
+  2026-10-15; anonymous mirroring failed). `5b4e69c` is three commits: `cc80c04` uploads weights_iter_0000579 and the
+  other two only edit README.md. Shard identity with `e7c4cdb` / `63f1303` could not be re-checked anonymously.
+  For the original pin `e7c4cdb` (verified 2026-10-15 with the team HF token), all 58 safetensors shards, config.json,
+  tokenizer files and chat_template.jinja were byte-identical to `daily-co/phonellm-max-alpha-2` @ `63f1303`
   ("PhoneLLM upload: nemo-marcus-super35ga1001-packed-v6t1ec1tauflow2pcftgtzd-e2/weights_iter_0000579").
-  Against rc3 (`daily-co/phonellm-max-alpha-2-rc3` @ `8038e96faf44322a462e314525c479598daecb0e`): all 58 safetensors shards
+  This has not been verified for `5b4e69c`. Against rc3, the same 2026-10-15 check of `e7c4cdb` (`daily-co/phonellm-max-alpha-2-rc3` @ `8038e96faf44322a462e314525c479598daecb0e`) found that all 58 safetensors shards
   changed (same sizes); `config.json`, tokenizer files and generation config are byte-identical; `chat_template.jinja`
   only adds a newline between a text part and a following image/video part (no effect on text-only requests);
   README and license files changed; the release bundles OpenMDW 1.1 in `LICENSE.txt` (see above).
@@ -81,7 +85,7 @@ SGLang v0.5.21 caps running requests at `max_mamba_cache_size // 5` for this hyb
 
 - **Metric boundary.** TTFT here is time to first byte at beefeater on the serving plane, not at a client. Daily's numbers are client-side and include their network path, so they are a reference, not a like-for-like comparison.
 - **Placement.** All runs were on `aws-aps1-prod-1` (Mumbai) B200s. Client-side latency from elsewhere adds the network hop.
-- **Weights.** Every number was measured on the rc3 checkpoint (`daily-co/phonellm-max-alpha-2-rc3` @ `8038e96`), not on the release weights pinned above (`e7c4cdb`, same weights as `63f1303`). Architecture, config and tokenizer are identical, so capacity should carry over, but latency and output length were not re-measured on the new weights.
+- **Weights.** Every number was measured on the rc3 checkpoint (`daily-co/phonellm-max-alpha-2-rc3` @ `8038e96`), not on the release weights pinned above (`5b4e69c`; see Checkpoint for how it relates to `63f1303`). Architecture, config and tokenizer are identical, so capacity should carry over, but latency and output length were not re-measured on the new weights.
 - **Contract ceiling.** `predict_concurrency` and `--max-running-requests` are 128 (the serving contract's in-flight limit), so levels above 128 queue before they start.
 - **Single region, single replica**, no autoscaling: these are per-replica ceilings.
 - **Thinking on.** TTFT is the first byte of the stream, which is reasoning content, not the first answer token. Time to first answer token is longer and is not measured here.
