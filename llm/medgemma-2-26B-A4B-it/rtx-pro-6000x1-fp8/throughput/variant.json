@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "rtx-pro-6000",
+    "count": 1
+  },
+  "quantization": {
+    "name": "fp8",
+    "status": "sourced",
+    "evidence": "runtime-fp8-flag",
+    "checkpoint": {
+      "repository": "google/medgemma-2-26B-A4B-it",
+      "revision": "7b3cfd24a9016d61812993108993b225c840f38e"
+    }
+  },
+  "engine": {
+    "kind": "bis",
+    "backend": "vllm",
+    "version": null
+  },
+  "limits": []
+}

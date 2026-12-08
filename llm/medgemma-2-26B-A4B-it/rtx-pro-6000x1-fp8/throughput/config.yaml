@@ -1,0 +1,99 @@
+# MedGemma 2 26B-A4B on one RTX PRO 6000 with IMAGE + TEXT input, BIS vLLM.
+# Weights: Google's gated BF16 checkpoint with the deploying org's own HF token (hf_access_token); FP8 at load
+# (online FP8 + FP8 KV), never hosted by Baseten (compliance, 2026-12-07).
+# On RTX (SM120) vLLM uses Triton attention for Gemma 4 in text mode too (FA4 has no SM120 path for 256/512 heads),
+# so enabling images costs nothing measurable: chat within -1.5% to -3% of text-only at 8-128 users.
+#
+# Measured 2026-12-07 (b10-bench, SA internal org, MedGemma 2 weights):
+#   chat 1K/500: 220 tok/s per user at c1, 2.8K tok/s at c32, 5.1K tok/s at c128 (text-only: 231 / 2.85K / 5.2K)
+#   clinical note 8K/400: 194 tok/s per user, 1.57K tok/s at c64 (text-only: 202 / 1.59K)
+#   full MMLU 80.92%, 0 invalid (text-only: 80.92%); MMMU-Pro 66.0% (150 q); image checks: lab values read from an image, two images per
+#   request, 1024px image, 8 concurrent image requests - all pass. No separate RTX text-only preset is needed.
+# MTP 2 with the Gemma 4 26B-A4B assistant drafter, 256 sequences; a lower sequence cap did not improve time to
+# first token on RTX, so the latency preset is the same engine config with tighter autoscaling.
+# IMAGE: see ../../b200x1-fp8/throughput/config.yaml.
+model_name: model:medgemma-2-26B-A4B-it preset:rtx-pro-6000x1-fp8-throughput
+model_metadata:
+  description: MedGemma 2 26B-A4B (Google HAI-DEF), image + text input, BIS vLLM, online FP8, MTP-2 speculative decoding,
+    one RTX PRO 6000. Requires an HF token whose account accepted the HAI-DEF terms (secret hf_access_token).
+  repo_id: google/medgemma-2-26B-A4B-it
+  tags:
+  - openai-compatible
+  example_model_input:
+    model: google/medgemma-2-26B-A4B-it
+    stream: true
+    max_tokens: 512
+    messages:
+    - role: user
+      content: List three common causes of community-acquired pneumonia.
+resources:
+  instance_type: RTX-PRO-6000
+weights:
+- source: hf://google/medgemma-2-26B-A4B-it@7b3cfd24a9016d61812993108993b225c840f38e
+  mount_location: /models/medgemma2-26b
+  auth_secret_name: hf_access_token
+- source: hf://google/gemma-4-26B-A4B-it-assistant@6e5aaaf4c42b98394530b8fda2e95cadd65c151c
+  mount_location: /models/gemma4-assistant
+bis_llm:
+  config:
+    gpuTRTImage: baseten/dynamo-cache-aware-routing:medgemma-vllm1207--vllm-nightly-89994346-15491a768-63204e55cf@sha256:18735e82b1723894a0662cbdbbf5150af584ef3ce8968065e6165f54431afcdb
+    engine_backend: vllm
+    model_name: google/medgemma-2-26B-A4B-it
+    checkpoint_name: google/medgemma-2-26B-A4B-it
+    served_model_name: google/medgemma-2-26B-A4B-it
+    served_model_name_response: google/medgemma-2-26B-A4B-it
+    model_path: /models/medgemma2-26b
+    tensor_parallel_size: 1
+    tokenizer_limit_length: 131072
+    reasoning_parser: gemma_4
+    tool_call_parser: gemma_4
+    arguments_as_json: true
+    default_thinking_enabled: false
+    language_model_only: false
+    b10_routing_config:
+      algo_selector: B10
+      durable_kv_events: false
+      enable_worker_tree: true
+      router_cache_miss_weight: 0
+      router_overlap_score_weight: 1000
+      router_temperature: 0.001
+    additional_environment_variables:
+      Worker:
+        HF_HUB_ENABLE_HF_TRANSFER: '1'
+        SAFETENSORS_FAST_GPU: '1'
+        MKL_NUM_THREADS: '4'
+        OMP_NUM_THREADS: '1'
+        RAYON_NUM_THREADS: '4'
+        TOKENIZERS_PARALLELISM: 'false'
+    engine_config:
+      dtype: bfloat16
+      enable_chunked_prefill: true
+      enable_prefix_caching: true
+      enforce_eager: false
+      kv_cache_dtype: fp8
+      kv_events_endpoint: tcp://*:5557
+      max_model_len: 131072
+      max_num_batched_tokens: 16384
+      max_num_seqs: 256
+      trust_remote_code: true
+      vllm_extra_args:
+      - --quantization
+      - fp8
+      - --structured-outputs-config
+      - '{"backend": "xgrammar", "disable_any_whitespace": true}'
+      speculative_config:
+        decoding_type: draft_model
+        speculative_model_dir: /models/gemma4-assistant
+        model: /models/gemma4-assistant
+        num_speculative_tokens: 2
+    b10_vision_config:
+      enabled: true
+      family: gemma4
+      encoding_mode: frontend_plan_worker_exec
+      disable_worker_encoder: false
+      supported_multi_modal_types:
+      - image_url
+      max_audios: 0
+      max_videos: 0
+secrets:
+  hf_access_token: null
