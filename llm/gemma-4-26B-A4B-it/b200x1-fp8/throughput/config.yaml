@@ -1,0 +1,95 @@
+# Gemma 4 26B-A4B on one B200 with IMAGE + TEXT input, BIS vLLM.
+# Public Apache-2.0 checkpoint (no HF secret). FP8 is applied at load (vLLM online FP8) with an FP8 KV cache.
+#
+# Measured 2026-12-07 (b10-bench, SA internal org):
+#   chat 1K/500: 337 tok/s per user at c1, 4.9K tok/s at c32, 8.5K tok/s at c128 (text-only preset: 424 / 7.3K / 14.3K)
+#   full MMLU 82.30% (0 invalid); MMMU-Pro 68.0% on the same vision build at KV block 64 (150 q); image checks pass.
+# Why image input costs 20-40% on B200: image (mm_prefix) attention rules out FA4 on Gemma 4's 512-dim global layers,
+# so vLLM falls back to FA2/Triton attention. A 64-token KV block allows TRITON_FLASHINFER, but that backend only
+# supports piecewise CUDA graphs: decode became CPU-bound and host-dependent (5.1-5.2 ms/token at MTP 2 and 3 on the
+# nodes it landed on), so the BIS default 16-token block (full CUDA graphs) is kept. Use ../text-only for text.
+# MTP 3 with Google's matched gemma-4-26B-A4B-it-assistant drafter, 512 sequences, 32K batched tokens.
+# IMAGE: SA-built BIS vLLM image off baseten master (63204e55cf) on stock vllm nightly 89994346 (v0.35.0rc1),
+# SKIP_BASETEN_PATCHES=1; master's vLLM parser is the first to accept speculative_config with a draft volume.
+# Context: 262,144 tokens (Gemma 4's full window, same as the library h100x2 preset's `--max-model-len auto`).
+model_name: model:gemma-4-26B-A4B-it preset:b200x1-fp8-throughput
+model_metadata:
+  description: Gemma 4 26B-A4B, image + text input, BIS vLLM, online FP8, MTP-3 speculative decoding, one B200.
+  repo_id: google/gemma-4-26B-A4B-it
+  tags:
+  - openai-compatible
+  example_model_input:
+    model: google/gemma-4-26B-A4B-it
+    stream: true
+    max_tokens: 512
+    messages:
+    - role: user
+      content: Summarize the rules of chess in three sentences.
+resources:
+  instance_type: B200
+weights:
+- source: hf://google/gemma-4-26B-A4B-it@4d7ae4984b7db7de8f8457170b3f1a419ee76d52
+  mount_location: /models/gemma4-26b
+- source: hf://google/gemma-4-26B-A4B-it-assistant@6e5aaaf4c42b98394530b8fda2e95cadd65c151c
+  mount_location: /models/gemma4-assistant
+bis_llm:
+  config:
+    gpuTRTImage: baseten/dynamo-cache-aware-routing:medgemma-vllm1207--vllm-nightly-89994346-15491a768-63204e55cf@sha256:18735e82b1723894a0662cbdbbf5150af584ef3ce8968065e6165f54431afcdb
+    engine_backend: vllm
+    model_name: google/gemma-4-26B-A4B-it
+    checkpoint_name: google/gemma-4-26B-A4B-it
+    served_model_name: google/gemma-4-26B-A4B-it
+    served_model_name_response: google/gemma-4-26B-A4B-it
+    model_path: /models/gemma4-26b
+    tensor_parallel_size: 1
+    tokenizer_limit_length: 262144
+    reasoning_parser: gemma_4
+    tool_call_parser: gemma_4
+    arguments_as_json: true
+    default_thinking_enabled: false
+    language_model_only: false
+    b10_routing_config:
+      algo_selector: B10
+      durable_kv_events: false
+      enable_worker_tree: true
+      router_cache_miss_weight: 0
+      router_overlap_score_weight: 1000
+      router_temperature: 0.001
+    additional_environment_variables:
+      Worker:
+        HF_HUB_ENABLE_HF_TRANSFER: '1'
+        SAFETENSORS_FAST_GPU: '1'
+        MKL_NUM_THREADS: '4'
+        OMP_NUM_THREADS: '1'
+        RAYON_NUM_THREADS: '4'
+        TOKENIZERS_PARALLELISM: 'false'
+    engine_config:
+      dtype: bfloat16
+      enable_chunked_prefill: true
+      enable_prefix_caching: true
+      enforce_eager: false
+      kv_cache_dtype: fp8
+      kv_events_endpoint: tcp://*:5557
+      max_model_len: 262144
+      max_num_batched_tokens: 32768
+      max_num_seqs: 512
+      trust_remote_code: true
+      vllm_extra_args:
+      - --quantization
+      - fp8
+      - --structured-outputs-config
+      - '{"backend": "xgrammar", "disable_any_whitespace": true}'
+      speculative_config:
+        decoding_type: draft_model
+        speculative_model_dir: /models/gemma4-assistant
+        model: /models/gemma4-assistant
+        num_speculative_tokens: 3
+    b10_vision_config:
+      enabled: true
+      family: gemma4
+      encoding_mode: frontend_plan_worker_exec
+      disable_worker_encoder: false
+      supported_multi_modal_types:
+      - image_url
+      max_audios: 0
+      max_videos: 0
