@@ -1,0 +1,91 @@
+model_name: "model:cohere-transcribe-2.0-nano preset:rtx-pro-6000-batch-bf16"
+model_metadata:
+  repo_id: CohereLabs/cohere-transcribe-2.0-nano
+  # No example_model_input: the transcriptions route takes a multipart file
+  # upload, which cannot be expressed as a JSON example.
+  tags:
+    - openai-compatible
+    - audio-to-text
+secrets:
+  hf_access_token: null
+weights:
+  # The swap point (train to serve). CohereLabs/cohere-transcribe-2.0-nano-vllm holds the
+  # same BF16 weights as CohereLabs/cohere-transcribe-2.0-nano (456,018,823 BF16 params in
+  # both, HF safetensors metadata; model.safetensors LFS sha256 identical) in the layout
+  # vLLM's CohereAsrV2 loader reads. A
+  # fine-tune goes here as "hf://<org>/<repo>@<revision>" and must be a full checkpoint in
+  # this vLLM layout (LoRA merged); a private or gated repo also needs
+  # `auth_secret_name: hf_access_token` on this entry.
+  # A Baseten training checkpoint does not go here: truss rejects a "bt://" source. Keep
+  # this mount, download the checkpoint with a top-level `training_checkpoints` block
+  # (artifact_references with the training job id and checkpoint path) and point
+  # BASETEN_MODEL_PATH (below) at the directory it downloads.
+  - source: "hf://CohereLabs/cohere-transcribe-2.0-nano-vllm@afd6933fb4202af436a027b70aa3f8cab490769c"
+    mount_location: "/app/checkpoint/model"
+    # Serving files only: the repo also ships test WAVs and README assets.
+    allow_patterns:
+      - "model.safetensors"
+      - "model-*-of-*.safetensors"
+      - "model.safetensors.index.json"
+      - "config.json"
+      - "generation_config.json"
+      - "processor_config.json"
+      - "chat_template.jinja"
+      - "special_tokens_map.json"
+      - "tokenizer.json"
+      - "tokenizer_config.json"
+base_image:
+  # vLLM's Cohere Transcribe 2 build (named in the -nano-vllm model card, which uses the
+  # same image as the 2B model). CohereAsrV2 is not
+  # in a released vLLM (0.34) or transformers (5.26) as of 2026-12-07, so the tag is
+  # pinned to the multi-arch index digest it pointed at when this preset was written
+  # (pushed 2026-12-06T04:15Z). Move to a released vLLM tag once one ships the model.
+  image: vllm/vllm-openai:cohere-asr-v2@sha256:e9017cae8e0c7ef40f68fe4dd811b355a327fb88bf5d0449b9e6d5f4b3480901
+docker_server:
+  # data/start.sh runs `vllm serve` (flags documented there).
+  start_command: bash /app/data/start.sh
+  readiness_endpoint: /health
+  liveness_endpoint: /health
+  predict_endpoint: /v1/audio/transcriptions
+  server_port: 8000
+resources:
+  instance_type: RTX-PRO-6000
+system_packages:
+  - ffmpeg
+environment_variables:
+  BASETEN_MODEL_PATH: "/app/checkpoint/model"
+  # Model-card serving settings (CohereLabs/cohere-transcribe-2.0-nano-vllm README):
+  # the V2 model runner, 3 audio preprocessing workers, and decode caps that admit
+  # long uploads (4,000 s of audio, 700 MB files, 512 MiB of decoded samples). The
+  # platform ingress still caps request bodies near 100 MB.
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  VLLM_MAX_AUDIO_PREPROCESS_WORKERS: "3"
+  VLLM_MAX_AUDIO_DECODE_DURATION_S: "4000"
+  VLLM_MAX_AUDIO_CLIP_FILESIZE_MB: "700"
+  VLLM_MAX_AUDIO_DECODE_BYTES: "536870912"
+  # No phone-home telemetry.
+  VLLM_NO_USAGE_STATS: "1"
+  DO_NOT_TRACK: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  # vLLM engines on the one GPU (production setting; README "Two engines under CUDA MPS").
+  # "2" (the measured pick) starts CUDA MPS (data/b10_mps.py) and 2 engines behind port 8000
+  # (data/ct2_engines.py), each with CT2_GPU_MEMORY_UTILIZATION / N of the GPU (0.4 each, 0.8
+  # replica-wide, as the Nano realtime preset #1817 runs its engines). MPS needs the GPU in the
+  # Default compute mode. MPS or any engine failing to start fails the replica; an MPS server,
+  # the MPS control daemon or any engine dying stops it. "1" runs the single vllm serve without
+  # MPS (argv unchanged).
+  CT2_NUM_ENGINES: "2"
+  CT2_GPU_MEMORY_UTILIZATION: "0.8"
+  # Prefill cadence (production setting): new requests are admitted at most once every
+  # N engine steps (vllm serve --prefill-schedule-interval N; data/start.sh). Steps that
+  # carry encoder input run eagerly in this encoder-decoder model, so the steps in between
+  # are pure decode steps that replay CUDA graphs. "4" is the measured pick for this preset;
+  # "1" turns it off (no flag).
+  CT2_PREFILL_INTERVAL: "4"
+runtime:
+  predict_concurrency: 256
+  health_checks:
+    # vLLM's /health fails once the engine core dies; restart quickly instead of the
+    # 30 min platform default.
+    stop_traffic_threshold_seconds: 30
+    restart_threshold_seconds: 60
