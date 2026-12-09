@@ -1,0 +1,122 @@
+model_name: "model:cohere-transcribe-2.0 preset:rtx-pro-6000-batch-fp8"
+model_metadata:
+  repo_id: CohereLabs/cohere-transcribe-2.0
+  # No example_model_input: the transcriptions route takes a multipart file
+  # upload, which cannot be expressed as a JSON example.
+  tags:
+    - openai-compatible
+    - audio-to-text
+secrets:
+  hf_access_token: null
+weights:
+  # The swap point (train to serve). CohereLabs/cohere-transcribe-2.0-vllm holds the
+  # same BF16 weights as CohereLabs/cohere-transcribe-2.0 (2,147,302,279 BF16 params in
+  # both, HF safetensors metadata) in the layout vLLM's CohereAsrV2 loader reads. A
+  # fine-tune goes here as "hf://<org>/<repo>@<revision>" and must be a full checkpoint in
+  # this vLLM layout (LoRA merged); a private or gated repo also needs
+  # `auth_secret_name: hf_access_token` on this entry.
+  # A Baseten training checkpoint does not go here: truss rejects a "bt://" source. Keep
+  # this mount, download the checkpoint with a top-level `training_checkpoints` block
+  # (artifact_references with the training job id and checkpoint path) and point
+  # BASETEN_MODEL_PATH (below) at the directory it downloads.
+  - source: "hf://CohereLabs/cohere-transcribe-2.0-vllm@faabecdb2427a8a7d2ea1715927cb8cf8caf4f25"
+    mount_location: "/app/checkpoint/model"
+    # Serving files only: the repo also ships test WAVs and README assets.
+    allow_patterns:
+      - "model.safetensors"
+      - "model-*-of-*.safetensors"
+      - "model.safetensors.index.json"
+      - "config.json"
+      - "generation_config.json"
+      - "processor_config.json"
+      - "chat_template.jinja"
+      - "special_tokens_map.json"
+      - "tokenizer.json"
+      - "tokenizer_config.json"
+  # Cohere's static FP8 activation scales for CT2_FP8_ENCODER=1 (data/ct2_fp8.py), mounted from BDN
+  # so a cold start does not download from huggingface.co. Same base repo and revision the scales
+  # were calibrated on (not gated, no Python files); data/start.sh checks the sha256 and points
+  # CT2_FP8_SCALES_PATH at /app/ct2_fp8/fp8_scales.safetensors. Unused with CT2_FP8_ENCODER=0.
+  # The -vllm entry stays first: resolve_hf_repo_from_config records the first weight as hf_repo.
+  - source: "hf://CohereLabs/cohere-transcribe-2.0@48365bd792a8542f8a833ee468c261106a9dc80d"
+    mount_location: "/app/ct2_fp8"
+    allow_patterns:
+      - "fp8_scales.safetensors"
+base_image:
+  # vLLM's Cohere Transcribe 2 build (named in the -vllm model card). CohereAsrV2 is not
+  # in a released vLLM (0.34) or transformers (5.26) as of 2026-12-07, so the tag is
+  # pinned to the multi-arch index digest it pointed at when this preset was written
+  # (pushed 2026-12-06T04:15Z). Move to a released vLLM tag once one ships the model.
+  image: vllm/vllm-openai:cohere-asr-v2@sha256:e9017cae8e0c7ef40f68fe4dd811b355a327fb88bf5d0449b9e6d5f4b3480901
+docker_server:
+  # data/start.sh runs `vllm serve` (flags documented there).
+  start_command: bash /app/data/start.sh
+  readiness_endpoint: /health
+  liveness_endpoint: /health
+  predict_endpoint: /v1/audio/transcriptions
+  server_port: 8000
+resources:
+  instance_type: RTX-PRO-6000
+system_packages:
+  - ffmpeg
+environment_variables:
+  BASETEN_MODEL_PATH: "/app/checkpoint/model"
+  # Model-card serving settings (CohereLabs/cohere-transcribe-2.0-vllm README):
+  # the V2 model runner, 3 audio preprocessing workers, and decode caps that admit
+  # long uploads (4,000 s of audio, 700 MB files, 512 MiB of decoded samples). The
+  # platform ingress still caps request bodies near 100 MB.
+  VLLM_USE_V2_MODEL_RUNNER: "1"
+  VLLM_MAX_AUDIO_PREPROCESS_WORKERS: "3"
+  VLLM_MAX_AUDIO_DECODE_DURATION_S: "4000"
+  VLLM_MAX_AUDIO_CLIP_FILESIZE_MB: "700"
+  VLLM_MAX_AUDIO_DECODE_BYTES: "536870912"
+  # No phone-home telemetry.
+  VLLM_NO_USAGE_STATS: "1"
+  DO_NOT_TRACK: "1"
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  # Opt-in (default off): vLLM engines on the one GPU.
+  # "1" runs the single vllm serve (argv unchanged, --gpu-memory-utilization 0.9). N > 1 starts
+  # CUDA MPS (data/b10_mps.py) and N engines behind port 8000 (data/ct2_engines.py), each with
+  # CT2_GPU_MEMORY_UTILIZATION / N of the GPU: 0.4 each at N = 2, as the Nano batch preset
+  # (#1815) ran them. This model's encoder is larger than Nano's, so each engine keeps 0.4
+  # rather than the 2.0 realtime preset's 0.2333 (#1816: three engines at 0.70 replica-wide).
+  # Fails fast, no one-engine fallback: if the GPU is not in Default compute mode, MPS does not
+  # start, an engine does not load or no engine registers with MPS, the replica logs
+  # "[mps] compute_mode=<mode> engines_requested=N FAILED: <reason>" and exits non-zero; a clean
+  # start logs "[mps] compute_mode=Default engines=N started". MPS on RTX PRO 6000 is confirmed
+  # to start only on the ali, aws-uw2-prod-2 and cor-ue13a-prod-1 clusters and needs Default
+  # compute mode on every node. Opt-in, unsupported until infra confirms Default compute mode on
+  # every RTX PRO 6000 cluster (as on #1815/#1816).
+  CT2_NUM_ENGINES: "1"
+  CT2_GPU_MEMORY_UTILIZATION: "0.8"
+  # Default on (adopted in Model Scout exec 15, batch-e15-fp8-numa): static-FP8 encoder linears.
+  # "0" deletes the hook and serves the encoder in BF16. "1" reads Cohere's
+  # fp8_scales.safetensors (CohereLabs/cohere-transcribe-2.0 @ 48365bd7, not gated, mounted by the
+  # second weights entry above, sha256-pinned) and quantizes 336 encoder GEMMs per engine at load (qkv_proj, linear_out, both gate_up_proj and
+  # down_proj, pointwise_conv1 in all 48 layers) to FP8 weights with Cohere's static activation
+  # scales on vLLM's cutlass_scaled_mm; pointwise_conv2 and the decoder stay BF16 (data/ct2_fp8.py).
+  # Fails the replica ("ct2-fp8 FAILED: ...") rather than serving BF16. A clean start logs
+  # "ct2-fp8 encoder linears quantized=336 skipped=48 kernel=..." and "ct2-fp8 first fp8 gemm ran".
+  CT2_FP8_ENCODER: "1"
+  # Opt-in (default off): pin vLLM to the GPU's NUMA node when vLLM would start unbound
+  # (data/ct2_numa.py). "1" wraps vllm serve (or each CT2_NUM_ENGINES engine) in
+  # numactl --cpunodebind=N --preferred=N (never --membind) and passes --no-numa-bind; only on
+  # one unambiguous GPU node, after a numactl probe. Logs "[ct2] numa_pin node=N applied" or
+  # "[ct2] numa_pin skipped reason=..."; never stops startup. "0" changes nothing.
+  CT2_NUMA_PIN: "0"
+  # Default 6 (adopted in Model Scout exec 24, batch-e24-pi6-confirm): vLLM admits new requests
+  # (encoder work) at most once every 6 engine steps (--prefill-schedule-interval 6); the steps in
+  # between replay decode CUDA graphs. Short-clip throughput at 256 in flight +90%, 128 in flight
+  # +21% with p90 -40%, 5 min and 1 h audio flat. "1" adds no flag (vLLM's default).
+  CT2_PREFILL_INTERVAL: "6"
+  # Default 1 (vLLM's single API server; kept in Model Scout exec 27, batch-e27-api-confirm:
+  # 2 and 3 servers were 21% and 9% below 1 server and lost 4-5% on 5 min audio).
+  # N > 1 adds --api-server-count N (one engine only).
+  CT2_API_SERVER_COUNT: "1"
+runtime:
+  predict_concurrency: 256
+  health_checks:
+    # vLLM's /health fails once the engine core dies; restart quickly instead of the
+    # 30 min platform default.
+    stop_traffic_threshold_seconds: 30
+    restart_threshold_seconds: 60
