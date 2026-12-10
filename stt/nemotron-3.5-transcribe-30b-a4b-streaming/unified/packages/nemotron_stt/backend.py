@@ -51,6 +51,15 @@ CONTEXT_MAX_WORDS = 256
 #: no accuracy.
 DEFAULT_PARTIAL_WINDOW_S = 8.0
 
+#: The shortest audio the engine is given, in samples (16 kHz). The encoder's mel front end
+#: (hop 160) makes ``samples // 160`` frames. Zero frames (1-159 samples) leave an audio
+#: placeholder with no embeddings, and NeMo's per-feature normalisation raises on one frame
+#: (160-319 samples). Either raises inside vLLM's EngineCore, which kills the engine for every
+#: session on the replica, not just this request. 320 is two frames, the floor NeMo's vLLM
+#: plugin uses for chunk tails (``_MIN_CHUNK_SIZE_SAMPLES``). Under 20 ms holds no word, so
+#: such a span is answered as empty rather than decoded.
+MIN_DECODE_SAMPLES = 320
+
 
 class _Engine(Protocol):
     """The model handle, kept to one member so the suite can drive a stub -- `the engine is an
@@ -207,6 +216,11 @@ class NemotronStream:
             task.cancel()
 
     async def _decode(self, audio: bytes, *, offset: float, until: float) -> tuple[Segment, ...]:
+        if len(audio) < MIN_DECODE_SAMPLES * self._format.bytes_per_frame:
+            # A sliver left by a turn boundary (a flush landing just after another, or the
+            # session-closing flush). Too short for the encoder; see MIN_DECODE_SAMPLES. The
+            # session clock has already moved over it, so dropping it shifts nothing.
+            return ()
         # Zero data retention, for partials and finals alike, since both decode through here: an
         # engine error's text can quote the prompt (context, keyterms) or the transcript, and
         # stt-server logs a failed final with its message and traceback. So anything but our own

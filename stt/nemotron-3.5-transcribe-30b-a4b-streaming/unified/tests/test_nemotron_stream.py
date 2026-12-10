@@ -17,7 +17,7 @@ import logging
 import traceback
 
 import pytest
-from nemotron_stt.backend import NemotronBackend, NemotronStream
+from nemotron_stt.backend import MIN_DECODE_SAMPLES, NemotronBackend, NemotronStream
 
 from baseten_stt.backend.base import TurnDecodeError
 
@@ -107,11 +107,11 @@ async def test_an_odd_flush_decodes_whole_samples_only() -> None:
     engine = RecordingEngine()
     stream = NemotronStream(engine, config(), None)
 
-    await stream.append(b"\x01" * 101)
+    await stream.append(b"\x01" * 641)
     segments = await stream.flush()
 
-    assert engine.seen == [100]
-    assert segments and segments[0].end == pytest.approx(100 / (FRAME * 16000))
+    assert engine.seen == [640]
+    assert segments and segments[0].end == pytest.approx(640 / (FRAME * 16000))
 
 
 async def test_a_straggler_byte_survives_a_flush_and_completes_next_turn() -> None:
@@ -119,13 +119,13 @@ async def test_a_straggler_byte_survives_a_flush_and_completes_next_turn() -> No
     engine = RecordingEngine()
     stream = NemotronStream(engine, config(), None)
 
-    await stream.append(b"\x01" * 3)
+    await stream.append(b"\x01" * 641)
     await stream.flush()
-    await stream.append(b"\x02" * 3)
+    await stream.append(b"\x02" * 641)
     await stream.flush()
 
-    # 3 bytes -> one sample decoded, one byte held; +3 -> four bytes, two samples.
-    assert engine.seen == [2, 4]
+    # 641 bytes -> 320 samples decoded, one byte held; +641 -> 642 bytes, 321 samples.
+    assert engine.seen == [640, 642]
 
 
 async def test_a_lone_odd_byte_decodes_nothing_rather_than_crashing() -> None:
@@ -145,12 +145,12 @@ async def test_a_discarded_straggler_takes_its_partner_with_it() -> None:
 
     await stream.append(b"\x01" * 3)
     await stream.clear()
-    await stream.append(b"\x02" * 4)
+    await stream.append(b"\x02" * 644)
     await stream.flush()
 
     # The clear kept 1 byte of a sample and dropped it; the next append's first byte is
-    # dropped to restore alignment, leaving 3 bytes buffered -> one whole sample decoded.
-    assert engine.seen == [2]
+    # dropped to restore alignment, leaving 643 bytes buffered -> 321 whole samples decoded.
+    assert engine.seen == [642]
 
 
 async def test_the_clock_advances_over_discarded_audio() -> None:
@@ -159,7 +159,7 @@ async def test_the_clock_advances_over_discarded_audio() -> None:
 
     await stream.append(b"\x01" * 3)
     await stream.clear()
-    await stream.append(b"\x02" * 4)
+    await stream.append(b"\x02" * 644)
     segments = await stream.flush()
 
     # 3 discarded + 1 dropped partner = 4 bytes retired before this turn opens.
@@ -179,6 +179,44 @@ async def test_no_split_of_a_sample_across_appends_reaches_the_engine_odd(
 
     assert all(seen % FRAME == 0 for seen in engine.seen)
 
+
+
+# --- too short to decode ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("samples", [1, 159, 160, 319])
+async def test_a_turn_under_20_ms_is_answered_empty_without_reaching_the_engine(
+    samples: int,
+) -> None:
+    """Under two encoder frames raises inside the engine and kills it for every session."""
+    engine = RecordingEngine()
+    stream = NemotronStream(engine, config(), None)
+
+    await stream.append(b"\x01" * (samples * FRAME))
+
+    assert await stream.flush() == ()
+    assert engine.seen == []
+
+
+async def test_a_turn_of_20_ms_is_decoded() -> None:
+    engine = RecordingEngine()
+    stream = NemotronStream(engine, config(), None)
+
+    await stream.append(b"\x01" * (MIN_DECODE_SAMPLES * FRAME))
+
+    assert await stream.flush()
+    assert engine.seen == [MIN_DECODE_SAMPLES * FRAME]
+
+
+async def test_a_partial_under_20_ms_does_not_reach_the_engine() -> None:
+    engine = RecordingEngine()
+    stream = NemotronStream(engine, config(partials=True, interval=0.01), _swallow)
+
+    await stream.append(b"\x01" * (100 * FRAME))
+    await asyncio.sleep(0.1)
+    await stream.close()
+
+    assert engine.seen == []
 
 # --- cancellation -----------------------------------------------------------------------
 
