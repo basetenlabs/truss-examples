@@ -1,0 +1,97 @@
+# inclusionAI/LingSante-3.1-air-VL (BailingMoeV3VLForConditionalGeneration, BF16) on 4x B200 with BIS-LLM:
+# SGLang worker at TP4 behind Dynamo cache-aware routing, text and image input, 262,144-token context.
+# The image is a branch build of basetenlabs/baseten#47601 (stacked on #47600), built for Ling-3.2: the pinned
+# SGLang plus the Ling VL backport, and the frontend's Ling media processor and chat template. It registers
+# the same model class this checkpoint uses. Move gpuTRTImage to a master build once both PRs merge.
+# Video input is off: the frontend media planner does not implement Ling's video frame sampling.
+# The checkpoint is public and ungated, so no access-token secret is needed.
+# bis_llm.version is unset on purpose (llm/AGENT.md).
+model_name: "model:lingsante-3.1-air-vl preset:b200x4-bf16-latency"
+model_metadata:
+  description: >-
+    LingSante 3.1 Air VL, a 124B-parameter (5.5B active) multimodal MoE model for healthcare research
+    from inclusionAI, with text and image input and a 262,144-token context, on BIS-LLM with an
+    SGLang worker on B200:4 (BF16). It is a research model, not a medical device; its outputs must
+    not replace professional medical advice, diagnosis or treatment.
+  repo_id: inclusionAI/LingSante-3.1-air-VL
+  tags:
+  - openai-compatible
+  - multimodal
+  example_model_input:
+    model: inclusionAI/LingSante-3.1-air-VL
+    messages:
+    - role: user
+      content:
+      - type: image_url
+        image_url:
+          url: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAIAAADTED8xAAACvElEQVR4nO3TMQEAIAzAsIF/zyBjRxMFfXreQNfdDoBNBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gxAmgFIMwBpBiDNAKQZgDQDkGYA0gzAlH1ZHwL/ugAMcQAAAABJRU5ErkJggg==
+      - type: text
+        text: What is the dominant color of this image? Answer with just the color name.
+    max_tokens: 1024
+    stream: true
+weights:
+- source: hf://inclusionAI/LingSante-3.1-air-VL@1f398c937d6069994a156689636832c47d8c09be
+  mount_location: /models/LingSante-3.1-air-VL
+bis_llm:
+  config:
+    arguments_as_json: true
+    b10_vision_config:
+      enabled: true
+      encoding_mode: frontend_plan_worker_exec
+      family: qwen35
+      # SGLang runs the vision tower; the native worker encoder has no Ling projector.
+      disable_worker_encoder: true
+      max_videos: 0
+    # The checkpoint template raises on OpenAI image_url parts. This is the image's Ling-3.2-flash template,
+    # which accepts them; it differs from this checkpoint's template only in dropping the audio branch and
+    # in stripping a trailing newline before tool calls.
+    chat_template_path: /workspace/runtime/configs/ling-3.2-flash-sglang/chat_template.jinja
+    checkpoint_name: inclusionAI/LingSante-3.1-air-VL
+    # Model card sampling.
+    default_sampling_params:
+      temperature: 1
+      top_k: 20
+      top_p: 0.95
+    default_thinking_enabled: true
+    engine_config:
+      # Latency: decode CUDA graphs up to batch 8, the extra_buffer Mamba radix cache, chunked prefill
+      # 8192 and memory fraction 0.85, the values the docker_server SGLang preset (#1810) ran at
+      # 1.65 ms TPOT on H100:8. The first BIS run on this image set none of them (3.83 ms).
+      chunked_prefill_size: 8192
+      context_length: 262144
+      cuda_graph_max_bs_decode: 8
+      dtype: bfloat16
+      grammar_backend: xgrammar
+      mamba_radix_cache_strategy: extra_buffer
+      max_running_requests: 8
+      mem_fraction_static: 0.85
+      # Model card recipe for 256K (factor-2 YaRN over the native 131072 positions), written in the
+      # text_config.rope_parameters form this SGLang build implements for Ling VL.
+      json_model_override_args: '{"text_config":{"max_position_embeddings":262144,"rope_parameters":{"rope_type":"yarn","factor":2.0,"original_max_position_embeddings":131072,"partial_rotary_factor":0.5,"rope_theta":6000000,"mscale":1,"mscale_all_dim":0,"mrope_section":[8,12,12],"video_rope":true}}}'
+      reasoning_parser: ling3
+      tool_call_parser: ling3
+      trust_remote_code: true
+    gpuTRTImage: baseten/dynamo-cache-aware-routing:bis-zyslm9--sglang-842b4738315fed2246b04a6fbe92fd6bb311ac25-15491a768-68ec4ff293@sha256:fba08b8913e6b40a938c3d990be0ce168785eb2e6ff702b91c9c0bae3774cd34
+    language_model_only: false
+    model_name: inclusionAI/LingSante-3.1-air-VL
+    model_path: /models/LingSante-3.1-air-VL
+    # Ling's tool calls and <think> blocks are the GLM-4.7 XML family; the template thinks by default.
+    reasoning_parser: glm47
+    served_model_name: inclusionAI/LingSante-3.1-air-VL
+    services:
+      frontend:
+        env:
+        - name: DYN_ALLOW_LONG_MAX_MODEL_LEN
+          value: '1'
+        kind: frontend
+      worker:
+        env:
+        - name: SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN
+          value: '1'
+        kind: worker
+    tensor_parallel_size: 4
+    tokenizer_limit_length: 262144
+    tool_call_parser: glm47
+resources:
+  instance_type: B200:4
+environment_variables: {}
