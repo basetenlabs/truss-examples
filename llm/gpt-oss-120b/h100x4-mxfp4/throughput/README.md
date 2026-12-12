@@ -2,14 +2,14 @@
 
 GPT OSS 120B is OpenAI's largest open-source model, a 120-billion-parameter Mixture-of-Experts (MoE) architecture designed for powerful reasoning, agentic tasks, and developer use cases. It uses OpenAI's Harmony response format and tokenizer.
 
-This directory contains a **[Truss](https://truss.baseten.co/)** template for deploying **GPT OSS 120B** with **vLLM** on **4x B200 GPUs**. Unlike TRT-LLM-based templates, this uses a Docker Server approach with the official `vllm/vllm-openai` container image, configured for maximum throughput on Blackwell hardware.
+This directory contains a **[Truss](https://truss.baseten.co/)** template for deploying **GPT OSS 120B** with **vLLM** on **4x H100 GPUs**. Unlike TRT-LLM-based templates, this uses a Docker Server approach with the official `vllm/vllm-openai` container image, configured for throughput on Hopper hardware.
 
 ---
 
 ## Requirements
 
 - `truss >= 0.10.5`
-- Baseten account with B200 GPU access
+- Baseten account with H100 GPU access
 - `hf_access_token` secret set in your Baseten account (for gated model access)
 
 ---
@@ -18,25 +18,27 @@ This directory contains a **[Truss](https://truss.baseten.co/)** template for de
 
 | Parameter | Value | Why it matters |
 | --- | --- | --- |
-| `base_image` | `vllm/vllm-openai:v0.12.0` | Pinned vLLM image for reproducibility |
+| `base_image` | `vllm/vllm-openai:v0.34.0` | Pinned vLLM image for reproducibility |
 | `accelerator` | `H100:4` | 4x Hopper H100 GPUs |
 | `tensor-parallel-size` | `4` | Shards model across all 4 GPUs |
-| `gpu-memory-utilization` | `0.95` | Maximizes available VRAM for KV cache |
-| `max-model-len` | `8192` | Context window (increase for longer sequences at the cost of throughput) |
+| `gpu-memory-utilization` | `0.90` | Leaves most VRAM to the KV cache |
+| `max-model-len` | `16384` | Context window (increase for longer sequences at the cost of throughput) |
 | `max-num-seqs` | `256` | Up to 256 concurrent sequences per forward pass |
-| `kv-cache-dtype` | `fp8` | FP8 KV cache for higher throughput on Blackwell |
+| `moe-backend` | `humming` | Humming MoE kernels with `fp8_per_token` activations; see below |
 | `predict_concurrency` | `256` | Allows 256 concurrent requests at the Truss level |
-| `VLLM_USE_FLASHINFER_MOE_MXFP4_MXFP8` | `1` | Enables FlashInfer MXFP4+MXFP8 MoE kernels for Blackwell |
+
+### MoE kernels
+
+The preset runs vLLM 0.34 with `--moe-backend humming --quantization-config.moe.activation fp8_per_token`:
+Humming MoE kernels with the checkpoint's MXFP4 expert weights and dynamic per-token FP8 activations.
+On 4x H100 with 8192-token prompts and 8192-token outputs, single-request decode is about 13% faster
+in output tokens per second than vLLM 0.34's default Triton MXFP4 backend. GSM8K and MMLU-Pro accuracy
+stayed within sampling noise of that backend, and tau-bench-retail showed no detectable difference. Measurements and method:
+[`model-scout/experiments/llm/gpt-oss-120b/`](../../../../model-scout/experiments/llm/gpt-oss-120b/README.md).
 
 ### Build-time Optimizations
 
 The `build_commands` pre-download Harmony/tiktoken vocabulary files so the runtime environment does not need network access for tokenizer initialization. The environment variables `TIKTOKEN_ENCODINGS_BASE` and `TIKTOKEN_RS_CACHE_DIR` point vLLM to these cached files.
-
-### vLLM Compilation Config
-
-The `--compilation-config` flag enables two optimization passes:
-- **`fuse_allreduce_rms`**: Fuses AllReduce and RMSNorm operations to reduce kernel launch overhead in tensor-parallel setups.
-- **`eliminate_noops`**: Removes no-op operations from the computation graph.
 
 ---
 

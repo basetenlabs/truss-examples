@@ -16,7 +16,7 @@ model_metadata:
     max_tokens: 4096
     temperature: 0.5
 base_image:
-  image: vllm/vllm-openai:v0.28.0-cu129
+  image: vllm/vllm-openai:v0.34.0
 build_commands:
   - mkdir -p /opt/tiktoken
   - curl -fsSL https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken -o /opt/tiktoken/o200k_base.tiktoken
@@ -30,6 +30,8 @@ environment_variables:
   TIKTOKEN_RS_CACHE_DIR: "/opt/tiktoken"
   VLLM_LOGGING_LEVEL: WARNING
   VLLM_ENGINE_READY_TIMEOUT_S: "3600"
+  VLLM_NO_USAGE_STATS: "1"
+  DO_NOT_TRACK: "1"
 docker_server:
   start_command: >-
     sh -c 'GPU_COUNT=$(nvidia-smi --list-gpus | wc -l) && vllm serve /app/checkpoint/model
@@ -45,7 +47,8 @@ docker_server:
     --enable-chunked-prefill
     --enable-prefix-caching
     --async-scheduling
-    --trust-remote-code
+    --moe-backend humming
+    --quantization-config.moe.activation fp8_per_token
     --load-format runai_streamer'
   readiness_endpoint: /health
   liveness_endpoint: /health
