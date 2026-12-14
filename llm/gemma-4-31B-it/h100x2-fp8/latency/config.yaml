@@ -23,8 +23,9 @@ base_image:
 weights:
   - source: "hf://RedHatAI/gemma-4-31B-it-FP8-block@d7242548c457ab4b45bd3adb8937f2659af4739d"
     mount_location: "/app/checkpoint/model"
-  - source: "hf://RedHatAI/gemma-4-31B-it-speculator.eagle3@28a1c8b4bb64dbaee883ba35341841138bdf1fe3"
-    mount_location: "/app/checkpoint/speculator"
+  # Gemma 4 MTP drafter (Apache-2.0, ungated), the revision the RTX PRO 6000 and B200 presets pin.
+  - source: "hf://google/gemma-4-31B-it-assistant@627c5ec1458b9086b841a91e0512fd31fd2fbbf1"
+    mount_location: "/app/checkpoint/assistant"
 docker_server:
   start_command: >-
     sh -c 'GPU_COUNT=$(nvidia-smi --list-gpus | wc -l) && vllm serve /app/checkpoint/model
@@ -35,10 +36,9 @@ docker_server:
     --limit-mm-per-prompt.image 1
     --gpu-memory-utilization 0.9
     --enable-prefix-caching
-    --speculative-config.model /app/checkpoint/speculator
+    --speculative-config.model /app/checkpoint/assistant
     --speculative-config.num_speculative_tokens 3
-    --speculative-config.method eagle3
-    --trust-remote-code
+    --speculative-config.method mtp
     --enable-auto-tool-choice
     --reasoning-parser gemma4
     --tool-call-parser gemma4
@@ -49,6 +49,9 @@ docker_server:
   server_port: 8000
 environment_variables:
   VLLM_LOGGING_LEVEL: WARNING
+  HF_HUB_DISABLE_TELEMETRY: "1"
+  VLLM_NO_USAGE_STATS: "1"
+  DO_NOT_TRACK: "1"
   VLLM_ENGINE_READY_TIMEOUT_S: "3600"
 resources:
   accelerator: H100:2
