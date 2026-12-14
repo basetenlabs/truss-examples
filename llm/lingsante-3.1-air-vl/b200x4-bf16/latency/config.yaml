@@ -35,12 +35,11 @@ weights:
 bis_llm:
   config:
     arguments_as_json: true
+    # Requires a worker encoder build with the Ling vision projector before rollout.
     b10_vision_config:
       enabled: true
       encoding_mode: frontend_plan_worker_exec
       family: qwen35
-      # SGLang runs the vision tower; the native worker encoder has no Ling projector.
-      disable_worker_encoder: true
       max_videos: 0
     # The checkpoint template raises on OpenAI image_url parts. This is the image's Ling-3.2-flash template,
     # which accepts them; it differs from this checkpoint's template only in dropping the audio branch and
