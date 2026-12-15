@@ -9,7 +9,7 @@ docker_server:
 build_commands: # optional step to download the weights of the model into the image
 - sh -c "HF_TOKEN=$(cat /secrets/hf_access_token) infinity_emb v2 --preload-only --no-model-warmup --model-id BAAI/bge-small-en-v1.5 --revision main"
 resources:
-  accelerator: L4
+  accelerator: A10G
   use_gpu: true
 model_name: infinity-embedding-server
 requirements:

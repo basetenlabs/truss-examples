@@ -8,10 +8,11 @@ model_name: kokoro
 python_version: py311
 requirements:
 - kokoro>=0.9.4
+- transformers==4.51.3
 - numpy
 - scipy
 resources:
-  accelerator: T4
+  accelerator: A10G
   use_gpu: true
 runtime:
   predict_concurrency: 1
