@@ -1,28 +1,17 @@
 import base64
+import os
+from pathlib import Path
 
 import httpx
 
-DEPLOYMENT_URL = ""
-API_KEY = ""
-# Create client for connection reuse
-with httpx.Client() as client:
-    # Make the API request
-    resp = client.post(
-        DEPLOYMENT_URL,
-        headers={"Authorization": f"Api-Key {API_KEY}"},
-        json={"text": "Hello world", "voice": "af", "speed": 1.0},
-        timeout=None,
-    )
+response = httpx.post(
+    os.environ["BASETEN_PREDICT_URL"],
+    headers={"Authorization": f"Api-Key {os.environ['BASETEN_API_KEY']}"},
+    json={"text": "Hello world", "voice": "af_heart", "speed": 1.0},
+    timeout=90,
+)
+response.raise_for_status()
 
-# Get the base64 encoded audio
-response_data = resp.json()
-audio_base64 = response_data["base64"]
-
-# Decode the base64 string
-audio_bytes = base64.b64decode(audio_base64)
-
-# Write to a WAV file
-with open("output.wav", "wb") as f:
-    f.write(audio_bytes)
-
+audio = base64.b64decode(response.json()["base64"])
+Path("output.wav").write_bytes(audio)
 print("Audio saved to output.wav")

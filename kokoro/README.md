@@ -1,16 +1,18 @@
 # Kokoro v1.0
 
-[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) is an open-weight TTS model with 82 million parameters that runs on a single T4 GPU. This Truss serves Kokoro v1.0 over HTTP and returns base64-encoded WAV audio at 24 kHz.
+[Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) is an open-weight TTS model with 82 million parameters that runs on a single A10G GPU. This Truss serves Kokoro v1.0 over HTTP and returns base64-encoded WAV audio at 24 kHz.
 
 Model weights are mounted via the [Baseten Delivery Network](https://docs.baseten.co/development/model/bdn) and pinned to a specific Hugging Face commit, so cold starts skip the upstream download.
 
 ## Deploy
 
 ```bash
-truss push
+baseten model push --wait
 ```
 
 ## Call the model
+
+Set `BASETEN_API_KEY` in your environment and set `BASETEN_PREDICT_URL` to the predict URL printed by `baseten model push`. Install `httpx`, then run `python call.py` to save the generated speech to `output.wav`.
 
 ```json
 request:
