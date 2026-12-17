@@ -111,8 +111,10 @@ speculative-decoding line) and the IPC multimodal cache (already off:
 | `NEMOTRON_ENCODER_CUDA_GRAPHS` | `1` | NeMo Speech's opt-in `EncoderGraphRunner` (`speechlm2/vllm/salm/encoder_graphs.py`) via `--hf-overrides` `encoder_cuda_graphs`: the audio encoder replays from CUDA graphs captured at the first encoder call. A failed capture logs `Encoder CUDA graph capture failed` and runs eagerly |
 | `NEMOTRON_ENCODER_COMPILE` | `1` | Needs graphs. Also `encoder_compile`: torch.compile of every encoder block (bf16-rounding-level numerics change) |
 
-With compile on, start.sh writes a `.pth` file into the venv that loads `data/encoder_flex.py`
-into the vLLM processes. It makes the encoder's FlexAttention calls pass
+With compile on, a `.pth` file in the venv loads `data/encoder_flex.py` into the vLLM
+processes. The image build writes it as root and it does nothing unless start.sh has exported
+`NEMOTRON_ENCODER_COMPILE=1`; start.sh writes nothing into the venv, which is root-owned while
+the container may run as uid 60000. It makes the encoder's FlexAttention calls pass
 `kernel_options={"BACKEND": "TRITON"}`, the main flex_attention kernel. Without it, inductor
 picks its flex_decoding kernel for clips under 128 encoder tokens, which broke short-clip
 transcripts. The vLLM argv is the same either way.

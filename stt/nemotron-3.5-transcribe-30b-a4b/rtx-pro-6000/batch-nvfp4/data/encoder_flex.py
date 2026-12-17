@@ -5,8 +5,9 @@ flex_decoding kernel when a clip has fewer than 128 encoder tokens, and that ker
 short-clip transcripts (mu-bench WER ~70% on B200). Passing
 ``kernel_options={"BACKEND": "TRITON"}`` keeps every call on the main flex_attention kernel.
 
-start.sh writes a ``.pth`` file into the venv when NEMOTRON_ENCODER_COMPILE=1, so every vLLM
-process runs ``install()`` at startup. ``install()`` waits for NeMo Speech's
+A ``.pth`` file that config.yaml writes into the venv at build time runs ``install()`` at
+startup in every vLLM process whose environment has NEMOTRON_ENCODER_COMPILE=1 (start.sh
+exports it). ``install()`` waits for NeMo Speech's
 ``encoder_graphs`` module to be imported, then wraps
 ``transformer_encoder_utils._get_flex_attention``. NeMo's ``MultiHeadAttention`` looks that
 selector up at every call, so the wrapper covers eager blocks, compiled blocks (dynamo inlines

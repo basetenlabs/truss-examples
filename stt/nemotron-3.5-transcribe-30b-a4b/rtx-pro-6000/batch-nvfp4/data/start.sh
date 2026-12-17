@@ -54,14 +54,11 @@ case "${ENCODER_GRAPHS}:${ENCODER_COMPILE}" in
 esac
 # With compile on, data/encoder_flex.py forces FlexAttention's main Triton kernel in the encoder
 # (inductor's flex_decoding kernel, which it picks for clips under 128 encoder tokens, broke
-# short-clip transcripts). A .pth file in the venv loads it into the vLLM processes; the vLLM
-# argv is unchanged.
-ENCODER_FLEX_PTH="$("${VENV}/bin/python3" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/nemotron_encoder_flex.pth"
-if [[ "${ENCODER_COMPILE}" == 1 ]]; then
-    echo "import sys, importlib.util as u; s = u.spec_from_file_location('encoder_flex', '/app/data/encoder_flex.py'); m = u.module_from_spec(s); sys.modules['encoder_flex'] = m; s.loader.exec_module(m); m.install()" > "${ENCODER_FLEX_PTH}"
-else
-    rm -f "${ENCODER_FLEX_PTH}"
-fi
+# short-clip transcripts). A .pth file that config.yaml writes into the venv at build time loads
+# it into the vLLM processes when NEMOTRON_ENCODER_COMPILE is 1 in their environment; the vLLM
+# argv is unchanged. Nothing is written at startup: the venv is root-owned and the container can
+# run as uid 60000 (deploy wo1r2dk crash-looped on EACCES writing the .pth here).
+export NEMOTRON_ENCODER_COMPILE="${ENCODER_COMPILE}"
 # Model card: CTC word timestamps through the middleware. The encoder keys go in --hf-overrides.
 EXTRA_ARGS=(--middleware nemo.collections.speechlm2.vllm.salm.ctc_serving.ctc_timestamp_middleware)
 if [[ -n "${ENCODER_OVERRIDES}" ]]; then

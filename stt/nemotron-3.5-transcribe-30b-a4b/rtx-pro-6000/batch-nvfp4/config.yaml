@@ -79,6 +79,14 @@ build_commands:
   - env -u UV_OVERRIDE UV_LINK_MODE=hardlink UV_COMPILE_BYTECODE=0 uv pip install --python /opt/nemo-speech/venv/bin/python --no-deps --no-cache 'https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.0.post1/flashinfer_jit_cache-0.7.0.post1+cu130-cp39-abi3-manylinux_2_28_x86_64.whl#sha256=9630eeb32396adb89ce8ffa8465fedd14549eb2e2ad3aff182d9e69be4a12075' 'https://github.com/flashinfer-ai/flashinfer/releases/download/v0.7.0.post1/flashinfer_jit_cache_sm120f-0.7.0.post1+cu130-cp39-abi3-manylinux_2_28_x86_64.whl#sha256=1c8b5a3614fdc9ad4f0e26502c5438657e28d667d165b05ff0383ca8d208568f'
   # Fail the build, not the first start, if FlashInfer would still JIT the MoE kernel.
   - FLASHINFER_CUDA_ARCH_LIST=12.0f /opt/nemo-speech/venv/bin/python -c "from flashinfer.jit.fused_moe import gen_cutlass_fused_moe_sm120_module as g; from flashinfer.jit.sampling import gen_sampling_module as s; assert g().is_aot and s().is_aot"
+  # With NEMOTRON_ENCODER_COMPILE=1 (start.sh exports it), this .pth loads data/encoder_flex.py
+  # into every venv Python process, the vLLM engine and workers included; otherwise the line does
+  # nothing. It is written here as root because the venv is root-owned and the container can run
+  # as uid 60000, so start.sh cannot write it (deploy wo1r2dk crash-looped on EACCES).
+  - |-
+    echo "import os; os.environ.get('NEMOTRON_ENCODER_COMPILE') == '1' and exec(\"import sys, importlib.util as u; s = u.spec_from_file_location('encoder_flex', '/app/data/encoder_flex.py'); m = u.module_from_spec(s); sys.modules['encoder_flex'] = m; s.loader.exec_module(m); m.install()\")" > "$(/opt/nemo-speech/venv/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/nemotron_encoder_flex.pth"
+  # Fail the build if the .pth is missing, or if it acts without the knob (unset at build time).
+  - /opt/nemo-speech/venv/bin/python -c "import os, sys, sysconfig; assert os.path.isfile(os.path.join(sysconfig.get_paths()['purelib'], 'nemotron_encoder_flex.pth')); assert 'encoder_flex' not in sys.modules"
 
 docker_server:
   # start.sh ignores the argument; it exposes the served model name to b10-bench.
