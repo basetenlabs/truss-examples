@@ -8,7 +8,7 @@ using BEI v3. Answer typed questions about a shared state through SystemOne.
 BEI v3 serves this model through the `bei:` configuration supported by
 **Truss 0.18.40 or newer**. Truss manages the native server command, no-build
 container, port `8080`, and `/health` probes. The generated recipe pins its NVIDIA image by digest:
-`baseten/bei:v3.0.2-6efed7534b00-nvidia@sha256:f9d715e38452b84f041ef6dc1ac0a261ed22d5af13abd6acacfae384bfb68fcf`.
+`baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c`.
 
 - Weights mounted at **`/models/d3-ultra`** before startup.
 - CUDA compute dtype **`bfloat16`** (`BEI_DTYPE`).
@@ -448,7 +448,7 @@ weights:
   - '*.bin'
   - onnx/**
 base_image:
-  image: baseten/bei:v3.0.2-6efed7534b00-nvidia@sha256:f9d715e38452b84f041ef6dc1ac0a261ed22d5af13abd6acacfae384bfb68fcf
+  image: baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c
 model_name: model:d3-ultra preset:default
 resources:
   instance_type: H100
