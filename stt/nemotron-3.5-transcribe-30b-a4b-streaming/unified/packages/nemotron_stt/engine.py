@@ -13,11 +13,13 @@ venv, and a decode is one chat-completions request to it.
 from __future__ import annotations
 
 import base64
+import collections
 import contextlib
 import io
 import logging
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -93,6 +95,27 @@ RETRY_INSTRUCTION = (
 #: Speech runs ~3.3 output tokens per second of audio (11.7k for the 1 hr podcast); the cap is
 #: generous against that, and bounds a runaway decode.
 TOKENS_PER_AUDIO_S = 12
+#: Ported from the H100 streaming preset's answer guard (h100/packages/nemotron_stt/engine.py,
+#: ANSWER_GUARD and _decode_guarded), as unified-nvfp4 has it. Under ``Transcribe this audio.``
+#: the model sometimes answers the audio as a chatbot would ("I'm sorry, but I can't provide a
+#: direct link...") instead of transcribing it, often until ``max_tokens``, which used to fail
+#: the turn (the TurnDecodeErrors on short turns in the RTX realtime study). With the guard on,
+#: such a decode is retried once under the card's ASR instruction, and a second answer is no
+#: words rather than a failed turn. 0 restores the old behaviour: a decode that ran out of
+#: tokens fails the turn.
+ANSWER_GUARD = os.environ.get("NEMOTRON_ANSWER_GUARD", "1") != "0"
+#: How an answer starts. Matched case-insensitively against the decode's start, curly
+#: apostrophes folded, as whole words: "As an airline pilot" is not "as an ai". Kept small: a
+#: caller can say these too ("I can't sleep"), which is why a retry that agrees with the first
+#: decode is kept, and why a named-language decode that only opens this way is kept (see
+#: ``_SidecarEngine._decode_guarded``). An answer that opens otherwise is caught only when it
+#: runs to ``max_tokens``.
+ANSWER_PREFIXES = ("i'm sorry", "i am sorry", "i cannot", "i can't", "as an ai")
+_ANSWER_OPENING = re.compile("(?:" + "|".join(map(re.escape, ANSWER_PREFIXES)) + r")\b")
+#: Guard outcomes since start, by event (counts only): first_capped, first_answer_opening,
+#: retries, retry_skipped_named_language, kept_named_language, repeat_capped, retry_empty,
+#: retry_answered, retry_agreed, recovered, empty_fallbacks.
+GUARD_COUNTS: collections.Counter[str] = collections.Counter()
 #: Per decode. A final decodes the whole turn; a long monologue is still seconds, not minutes.
 REQUEST_TIMEOUT_S = float(os.environ.get("NEMOTRON_REQUEST_TIMEOUT_S", "120"))
 #: The first decodes after the sidecar reports healthy JIT-compile Triton kernels, long enough
@@ -158,17 +181,22 @@ def pcm_to_wav(pcm: bytes) -> bytes:
     return buf.getvalue()
 
 
-def prompt_for(language: str = "auto", context: GrantedContext | None = None) -> str:
+def prompt_for(
+    language: str = "auto", context: GrantedContext | None = None, auto_language: str | None = None
+) -> str:
     """The instruction for one decode: in ``language`` (a declared code, or ``"auto"``), with
     the session's context, if it was granted any.
 
     A session that sets neither gets ``PROMPT`` unchanged, which is what the README's numbers
     were measured with. The context's text follows the instruction as the client wrote it --
     framing for the domain, or a further instruction such as the card's near-field one -- and
-    its terms take the card's contextual-ASR form, ``Context terms: ...``.
+    its terms take the card's contextual-ASR form, ``Context terms: ...``. ``auto_language``
+    gives ``"auto"`` the card's instruction too, naming that instead of a language.
     """
-    if language == "auto":
+    if language == "auto" and auto_language is None:
         prompt = PROMPT
+    elif language == "auto":
+        prompt = LANGUAGE_PROMPT.format(language=auto_language)
     else:
         prompt = LANGUAGE_PROMPT.format(language=LANGUAGE_NAMES[language])
     if context is not None:
@@ -202,6 +230,11 @@ def in_wrong_script(text: str, language: str) -> bool:
     return any(_is_foreign_letter(ch) for ch in text)
 
 
+def max_tokens_for(pcm: bytes) -> int:
+    """The decode budget for ``pcm``: the per-second rate plus slack."""
+    return int(len(pcm) / BYTES_PER_SEC * TOKENS_PER_AUDIO_S) + 32
+
+
 def request_body(pcm: bytes, prompt: str = PROMPT) -> dict:
     """The chat-completions request for one decode of ``pcm`` under ``prompt``."""
     uri = "data:audio/wav;base64," + base64.b64encode(pcm_to_wav(pcm)).decode("ascii")
@@ -217,13 +250,33 @@ def request_body(pcm: bytes, prompt: str = PROMPT) -> dict:
             }
         ],
         "temperature": 0,
-        "max_tokens": int(len(pcm) / BYTES_PER_SEC * TOKENS_PER_AUDIO_S) + 32,
+        "max_tokens": max_tokens_for(pcm),
         # Already the sidecar's default; stated so the request does not depend on it.
         "chat_template_kwargs": {"enable_thinking": False},
     }
 
 
-def parse_response(body: dict) -> str:
+def looks_like_an_answer(text: str) -> bool:
+    """Whether ``text`` opens the way the model's chatbot answers do."""
+    return _ANSWER_OPENING.match(text.strip().replace("\u2019", "'").lower()) is not None
+
+
+def _audio_s(pcm: bytes | None) -> float | None:
+    return None if pcm is None else round(len(pcm) / BYTES_PER_SEC, 3)
+
+
+def decode_result(body: dict) -> tuple[str, bool, int | None]:
+    """The text of a chat-completions response, whether it ran out of ``max_tokens``, and
+    its completion tokens."""
+    choices = body.get("choices") or []
+    tokens = (body.get("usage") or {}).get("completion_tokens")
+    if not choices:
+        return "", False, tokens
+    text = (choices[0].get("message", {}).get("content") or "").strip()
+    return text, choices[0].get("finish_reason") == "length", tokens
+
+
+def parse_response(body: dict, pcm: bytes | None = None) -> str:
     """The transcript from a chat-completions response; empty when the model returned none.
 
     A decode that ran out of ``max_tokens`` is a truncated transcript -- the budget is ~4x
@@ -234,6 +287,15 @@ def parse_response(body: dict) -> str:
     if not choices:
         return ""
     if choices[0].get("finish_reason") == "length":
+        text = choices[0].get("message", {}).get("content") or ""
+        # Zero data retention: never log what the session carried, so sizes only, no text.
+        logger.warning(
+            "decode hit max_tokens: audio_s=%s max_tokens=%s completion_tokens=%s chars=%d",
+            _audio_s(pcm),
+            None if pcm is None else max_tokens_for(pcm),
+            (body.get("usage") or {}).get("completion_tokens"),
+            len(text),
+        )
         raise TurnDecodeError("transcript exceeded the decode budget for this turn's audio")
     return (choices[0].get("message", {}).get("content") or "").strip()
 
@@ -254,7 +316,10 @@ class _SidecarEngine:
         request whose client went away -- so a cleared turn frees the GPU.
         """
         prompt = prompt_for(language, context)
-        text = await self._decode(pcm, prompt)
+        if ANSWER_GUARD:
+            text = await self._decode_guarded(pcm, prompt, language, context)
+        else:
+            text = await self._decode(pcm, prompt)
         if in_wrong_script(text, language):
             # The instruction names the language but cannot force it, so ask once more, harder.
             # A second miss is not the language the session asked for, so it is no words.
@@ -266,9 +331,89 @@ class _SidecarEngine:
         return text, None if language == "auto" else language
 
     async def _decode(self, pcm: bytes, prompt: str) -> str:
+        return parse_response(await self._post(pcm, prompt), pcm)
+
+    async def _post(self, pcm: bytes, prompt: str) -> dict:
+        """One sidecar request; the response body."""
         resp = await self._client.post("/v1/chat/completions", json=request_body(pcm, prompt))
         resp.raise_for_status()
-        return parse_response(resp.json())
+        return resp.json()
+
+    async def _decode_guarded(
+        self, pcm: bytes, prompt: str, language: str, context: GrantedContext | None
+    ) -> str:
+        """A decode that answered instead of transcribing -- ran out of tokens, or opens like
+        an answer -- is retried once under the card's ASR instruction (``as spoken`` under
+        ``"auto"``). A retry that answers too is no words, not a failed turn; one that repeats
+        the first decode word for word, unclipped, is what the caller said and is kept.
+
+        Ported from the H100 preset as unified-nvfp4 has it: counts (GUARD_COUNTS) and the
+        retry's added ms in its log lines. Counts, tokens and times only, never text or
+        language (zero data retention).
+        """
+        text, capped, tokens = decode_result(await self._post(pcm, prompt))
+        if not capped and not looks_like_an_answer(text):
+            return text
+        GUARD_COUNTS["first_capped" if capped else "first_answer_opening"] += 1
+        retry_prompt = prompt_for(language, context, auto_language="as spoken")
+        if retry_prompt == prompt:
+            # A named language already had the card's instruction; at temperature 0 the same
+            # request would answer the same way, so it is not sent again. A decode that only
+            # opens like an answer, uncapped, is what the caller said ("I can't sleep") and is
+            # kept; one that ran out of tokens has no usable transcript.
+            GUARD_COUNTS["retry_skipped_named_language"] += 1
+            if not capped:
+                GUARD_COUNTS["kept_named_language"] += 1
+                logger.info(
+                    "decode opens like an answer, kept (no alternate prompt): audio_s=%s tokens=%s",
+                    _audio_s(pcm), tokens,
+                )
+                return text
+            return self._guard_dropped(pcm, "first_capped", capped, False, None, tokens, None, 0.0)
+        GUARD_COUNTS["retries"] += 1
+        t0 = time.perf_counter()
+        retried, retry_capped, retry_tokens = decode_result(await self._post(pcm, retry_prompt))
+        retry_ms = (time.perf_counter() - t0) * 1e3
+        # Blank first: an empty retry (or one with no choices) passes the answer check but
+        # recovered nothing.
+        if retry_capped:
+            outcome = "repeat_capped"
+        elif not retried:
+            outcome = "retry_empty"
+        elif retried == text:
+            outcome = "retry_agreed"
+        elif not looks_like_an_answer(retried):
+            outcome = "recovered"
+        else:
+            outcome = "retry_answered"
+        GUARD_COUNTS[outcome] += 1
+        if outcome in ("retry_agreed", "recovered"):
+            logger.info(
+                "decode answered, retried: audio_s=%s first_capped=%s tokens %s -> %s retry_ms=%.1f",
+                _audio_s(pcm), capped, tokens, retry_tokens, retry_ms,
+            )
+            return retried
+        return self._guard_dropped(pcm, outcome, capped, True, retry_capped, tokens, retry_tokens, retry_ms)
+
+    def _guard_dropped(
+        self,
+        pcm: bytes,
+        outcome: str,
+        capped: bool,
+        retry_sent: bool,
+        retry_capped: bool | None,
+        tokens: int | None,
+        retry_tokens: int | None,
+        retry_ms: float,
+    ) -> str:
+        """No words for a decode the guard could not recover; counts and one line, no text."""
+        GUARD_COUNTS["empty_fallbacks"] += 1
+        logger.warning(
+            "decode answered, dropped: outcome=%s audio_s=%s first_capped=%s retry_sent=%s "
+            "retry_capped=%s tokens=%s/%s retry_ms=%.1f",
+            outcome, _audio_s(pcm), capped, retry_sent, retry_capped, tokens, retry_tokens, retry_ms,
+        )
+        return ""
 
 
 def _wait_for_sidecar(proc: subprocess.Popen, timeout_s: float) -> None:
@@ -598,6 +743,11 @@ def build() -> NemotronBackend:
     """
     from nemotron_stt.backend import NemotronBackend
 
+    if os.environ.get("NEMOTRON_ANSWER_GUARD", "1") not in ("0", "1"):
+        raise ValueError(
+            f"NEMOTRON_ANSWER_GUARD must be 0 or 1, got {os.environ.get('NEMOTRON_ANSWER_GUARD')!r}"
+        )
+    logger.info("answer guard %s", "on" if ANSWER_GUARD else "off")
     logger.info("starting engine sidecar: %s", SIDECAR_SCRIPT)
     proc = subprocess.Popen(["/bin/bash", SIDECAR_SCRIPT])
     _wait_for_sidecar(proc, SIDECAR_STARTUP_TIMEOUT_S)

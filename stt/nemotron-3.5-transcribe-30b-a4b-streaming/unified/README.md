@@ -69,7 +69,18 @@ built, so if vLLM exits the thread stops the server (SIGTERM, then a hard exit a
 platform replaces the replica, instead of keeping one that fails every decode.
 
 A decode that stops on `max_tokens` (12 tokens per second of audio, about 4x the model's rate) is
-a truncated transcript, so the turn fails with `transcription.failed` and the session continues.
+usually the model answering the audio as a chatbot would instead of transcribing it. The answer
+guard (`NEMOTRON_ANSWER_GUARD`, `1` by default, ported from the [H100](../h100/README.md) preset
+as `unified-nvfp4` has it) retries such a decode once, and one that opens like an answer ("I'm
+sorry", "I cannot", ..., as whole words, so "As an airline" does not match), under the card's ASR
+instruction (`Language: as spoken` under `auto`). A retry that answers too, runs out of tokens, or
+comes back blank is an empty transcript, not a failed turn; a retry that repeats the first decode
+word for word is kept. Named-language sessions get no retry (their prompt already is the card's):
+an uncapped decode there that only opens like an answer ("I can't sleep") is kept, and a capped
+one is an empty transcript. Each retry, keep and drop logs one line (outcome, audio seconds,
+tokens, retry ms; no text or language), and `engine.GUARD_COUNTS` counts the outcomes
+(`retries`, `retry_empty`, `kept_named_language`, `empty_fallbacks`, ...). With `NEMOTRON_ANSWER_GUARD=0` a capped decode fails the turn with
+`transcription.failed` and the session continues.
 A partial tick whose audio hasn't changed since the last partial is skipped.
 
 ### Language and context
@@ -191,7 +202,7 @@ All four arms ran on ali-ue1-prod-1. A matched pair on aws-uw2-prod-2 (the final
 | 192 | 10.94 s (97 RTFx) | 5.03 s (127 RTFx) |
 
 \* One turn of the cell failed on a decode that ran to `max_tokens` (about 1 turn in 2,000 in
-every arm; this preset has no answer guard), so the cell is excluded from ranking. WER was
+every arm; this preset had no answer guard then), so the cell is excluded from ranking. WER was
 unchanged across arms (pipecat 1.30-1.40%, mu-bench-full 22.4-22.9% naive, 250 samples). Records:
 `model-scout/experiments/stt/nemotron-3.5-transcribe-30b-a4b-streaming/study-stt041-rtx.md`.
 
@@ -321,7 +332,18 @@ PYTHONPATH=stt/nemotron-3.5-transcribe-30b-a4b-streaming/unified/packages \
 The stream tests are the template's. The engine tests cover the request body, response
 parsing, the empty-output and truncated cases, cancellation, sidecar startup failure, the
 sidecar supervisor and the warmup audio. One stream test covers skipping unchanged partials.
+`tests/test_answer_guard.py` covers the answer guard: each outcome (a blank retry, empty text or
+no choices, included), its counters, whole-word prefix matching, a named-language answer-like
+transcript kept, the guard turned off, and that its log lines carry no text.
 
 `tests/test_autotune_reuse.py` (standard library and pytest only) covers the reuse decision and
 the hook against a stand-in vLLM:
 `python -m pytest stt/nemotron-3.5-transcribe-30b-a4b-streaming/unified/tests/test_autotune_reuse.py`.
+
+## CI perf gate override (#2248)
+
+The PR's STT benchmark gate for the answer guard was overridden with the `perf-override` label,
+approved by the PR owner. Attempt 1 had one cell outside the 10% band (c1 server latency 177 to
+219 ms on the pipecat set), which the placement evidence in PR comment 7825004101 attributes to
+cluster placement rather than the change; the one allowed rerun stalled in the bench harness
+(45/128 sessions, 4 h timeout) and gave no verdict. Benchmark comment: 7818214546.

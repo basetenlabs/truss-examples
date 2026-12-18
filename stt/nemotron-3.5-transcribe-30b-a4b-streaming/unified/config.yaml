@@ -138,6 +138,10 @@ environment_variables:
   BASETEN_STT_PORT: "9000"
   # Partials re-decode only the trailing window; the final decodes the whole turn.
   STREAM_PARTIAL_WINDOW_S: "8.0"
+  # NEMOTRON_ANSWER_GUARD: "1" (default) retries once, under the card's ASR instruction, a decode
+  #   that ran out of max_tokens or opens like a chatbot answer, and returns no words if the retry
+  #   answers too (ported from the H100 preset). "0": a capped decode fails the turn.
+  NEMOTRON_ANSWER_GUARD: "1"
   NEMOTRON_SIDECAR_PORT: "8000"
   # stt-server scheduling (0.4.x). On this RTX PRO 6000 at 128 server_vad streams, client TTFS p90
   # was 2.65 s with the server defaults (pool VAD, pipecat runner), 1.49 s with batched VAD alone,
