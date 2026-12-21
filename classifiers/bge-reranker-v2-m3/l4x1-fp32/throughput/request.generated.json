@@ -1,0 +1,9 @@
+{
+  "model": "BAAI/bge-reranker-v2-m3",
+  "query": "What is semantic search?",
+  "texts": [
+    "Semantic search retrieves documents by meaning rather than exact keywords.",
+    "The sky is blue and grass is green."
+  ],
+  "raw_scores": true
+}

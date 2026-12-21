@@ -1,0 +1,8 @@
+{
+  "model": "intfloat/multilingual-e5-large-instruct",
+  "input": [
+    "Instruct: Given a web search query, retrieve relevant passages that answer the query.\nQuery: What is semantic search?",
+    "Semantic search retrieves documents by meaning rather than exact keywords."
+  ],
+  "encoding_format": "float"
+}

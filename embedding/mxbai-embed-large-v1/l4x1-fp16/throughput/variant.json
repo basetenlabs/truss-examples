@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "l4",
+    "count": 1
+  },
+  "quantization": {
+    "name": "fp16",
+    "status": "sourced",
+    "evidence": "hf-safetensors-dtypes",
+    "checkpoint": {
+      "repository": "mixedbread-ai/mxbai-embed-large-v1",
+      "revision": "b33106f585b9ce46904ad7443a3b52b7a63e231c"
+    }
+  },
+  "engine": {
+    "kind": "bei",
+    "backend": "nvidia",
+    "version": "baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c"
+  },
+  "limits": [
+    {
+      "reason": "1024-dimensional embeddings. The 8192-token batch budget with auto-truncation is separate from the checkpoint's 512-token positional limit."
+    }
+  ]
+}

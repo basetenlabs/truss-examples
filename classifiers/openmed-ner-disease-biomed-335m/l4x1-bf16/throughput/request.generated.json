@@ -1,0 +1,7 @@
+{
+  "model": "OpenMed/OpenMed-NER-DiseaseDetect-BioMed-335M",
+  "inputs": [
+    "Baseten is an inference provider based in San Francisco."
+  ],
+  "aggregation_strategy": "simple"
+}

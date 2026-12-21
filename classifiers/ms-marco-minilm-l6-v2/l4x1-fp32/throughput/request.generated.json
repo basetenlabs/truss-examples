@@ -1,0 +1,9 @@
+{
+  "model": "cross-encoder/ms-marco-MiniLM-L-6-v2",
+  "query": "What is semantic search?",
+  "texts": [
+    "Semantic search retrieves documents by meaning rather than exact keywords.",
+    "The sky is blue and grass is green."
+  ],
+  "raw_scores": true
+}

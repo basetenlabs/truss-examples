@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "l4",
+    "count": 1
+  },
+  "quantization": {
+    "name": "fp32",
+    "status": "sourced",
+    "evidence": "hf-safetensors-dtypes",
+    "checkpoint": {
+      "repository": "nomic-ai/nomic-embed-text-v1.5",
+      "revision": "e9b6763023c676ca8431644204f50c2b100d9aab"
+    }
+  },
+  "engine": {
+    "kind": "bei",
+    "backend": "nvidia",
+    "version": "baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c"
+  },
+  "limits": [
+    {
+      "reason": "768-dimensional embeddings. Inputs require a task prefix: `search_query: ` for retrieval queries and `search_document: ` for indexed documents; the prefix changes the embedding space, so apply exactly one per role. The 8192-token batch budget with auto-truncation is separate from the checkpoint's 8192-token context."
+    }
+  ]
+}

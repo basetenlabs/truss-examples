@@ -1,0 +1,8 @@
+{
+  "model": "Snowflake/snowflake-arctic-embed-l-v2.0",
+  "input": [
+    "query: What is semantic search?",
+    "Semantic search retrieves documents by meaning rather than exact keywords."
+  ],
+  "encoding_format": "float"
+}

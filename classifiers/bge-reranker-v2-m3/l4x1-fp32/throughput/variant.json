@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "l4",
+    "count": 1
+  },
+  "quantization": {
+    "name": "fp32",
+    "status": "sourced",
+    "evidence": "hf-safetensors-dtypes",
+    "checkpoint": {
+      "repository": "BAAI/bge-reranker-v2-m3",
+      "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+    }
+  },
+  "engine": {
+    "kind": "bei",
+    "backend": "nvidia",
+    "version": "baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c"
+  },
+  "limits": [
+    {
+      "reason": "Served on /rerank: scores candidate documents you supply against one query. It does not search a corpus."
+    },
+    {
+      "reason": "raw_scores: true is required. These are single-class sequence classifiers, whose softmax has no signal and would return a constant 1.0."
+    },
+    {
+      "reason": "The pinned checkpoint documents a 8194-token input limit; the 8192-token configuration is a batch budget with automatic truncation."
+    },
+    {
+      "reason": "Returned values are raw logits, not calibrated probabilities, and are only comparable within the same checkpoint."
+    }
+  ]
+}

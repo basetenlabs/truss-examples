@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "h100",
+    "count": 1
+  },
+  "quantization": {
+    "name": "bf16",
+    "status": "sourced",
+    "evidence": "hf-safetensors-dtypes",
+    "checkpoint": {
+      "repository": "perplexity-ai/pplx-decider-v1.2",
+      "revision": "cce0f3f80033e9d89d80831d5281fd72124aacce"
+    }
+  },
+  "engine": {
+    "kind": "bei",
+    "backend": "nvidia",
+    "version": "baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c"
+  },
+  "limits": [
+    {
+      "reason": "This recipe demonstrates text SystemOne requests. The 8192-token budget includes the state and formatted questions; shared images, when sent, are resized to the checkpoint's 1638400-pixel cap."
+    }
+  ]
+}

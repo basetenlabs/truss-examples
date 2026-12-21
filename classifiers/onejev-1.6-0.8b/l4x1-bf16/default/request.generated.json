@@ -1,0 +1,27 @@
+{
+  "model": "OmniJev/OneJev1.6-0.8B",
+  "state": "I was billed twice. Please refund the extra charge. My account still works.",
+  "questions": {
+    "team": {
+      "type": "choice",
+      "instructions": "Which team should handle this request?",
+      "criteria": {
+        "billing": "Payments, invoices, and duplicate charges",
+        "support": "Technical issues and account access"
+      }
+    },
+    "refund": {
+      "type": "noul",
+      "instructions": "The customer requests a refund."
+    },
+    "urgency": {
+      "type": "score",
+      "instructions": "How urgent is this request?",
+      "criteria": [
+        "Routine: the service remains usable",
+        "Time-sensitive: work is impaired",
+        "Urgent: service is unavailable"
+      ]
+    }
+  }
+}

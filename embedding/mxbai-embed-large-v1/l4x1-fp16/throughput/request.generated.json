@@ -1,0 +1,8 @@
+{
+  "model": "mixedbread-ai/mxbai-embed-large-v1",
+  "input": [
+    "Represent this sentence for searching relevant passages: What is semantic search?",
+    "Semantic search retrieves documents by meaning rather than exact keywords."
+  ],
+  "encoding_format": "float"
+}

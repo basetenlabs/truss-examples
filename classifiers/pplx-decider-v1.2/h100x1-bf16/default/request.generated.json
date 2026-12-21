@@ -1,0 +1,14 @@
+{
+  "model": "pplx-decider-v1.2",
+  "state": "The parcel arrived damaged. Please send a replacement.",
+  "questions": {
+    "team": {
+      "type": "choice",
+      "instructions": "Which team should handle this request?",
+      "criteria": {
+        "returns": "Damaged items, returns, and replacements",
+        "billing": "Payments, invoices, and duplicate charges"
+      }
+    }
+  }
+}

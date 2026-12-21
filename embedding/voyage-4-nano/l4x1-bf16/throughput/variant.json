@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "hardware": {
+    "name": "l4",
+    "count": 1
+  },
+  "quantization": {
+    "name": "bf16",
+    "status": "sourced",
+    "evidence": "hf-safetensors-dtypes",
+    "checkpoint": {
+      "repository": "voyageai/voyage-4-nano",
+      "revision": "433ece5e27a1611e9360dd7134ecaaf79fb3681d"
+    }
+  },
+  "engine": {
+    "kind": "bei",
+    "backend": "nvidia",
+    "version": "baseten/bei:v3.0.4-895185b3c6d9-nvidia@sha256:78cfe3314110309e5e254aba6c482253050e9e11e1f4f6f7aa858f47c9072b8c"
+  },
+  "limits": [
+    {
+      "reason": "Text inputs only; default output is 2048-dimensional floating-point embeddings."
+    },
+    {
+      "reason": "8192-token batch budget with automatic truncation; full advertised 32768-token context is not enabled by this preset."
+    }
+  ]
+}

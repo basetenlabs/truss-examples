@@ -1,0 +1,8 @@
+{
+  "model": "answerdotai/answerai-colbert-small-v1",
+  "input": [
+    "Which planet is known as the Red Planet?",
+    "Mars is the fourth planet from the Sun."
+  ],
+  "encoding_format": "float"
+}

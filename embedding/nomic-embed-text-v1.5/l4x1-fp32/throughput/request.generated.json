@@ -1,0 +1,8 @@
+{
+  "model": "nomic-ai/nomic-embed-text-v1.5",
+  "input": [
+    "search_query: What is semantic search?",
+    "search_document: Semantic search retrieves relevant documents by meaning rather than exact keywords."
+  ],
+  "encoding_format": "float"
+}

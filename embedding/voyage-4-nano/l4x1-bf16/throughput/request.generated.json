@@ -1,0 +1,8 @@
+{
+  "model": "voyageai/voyage-4-nano",
+  "input": [
+    "Represent the query for retrieving supporting documents: What is semantic search?",
+    "Represent the document for retrieval: Semantic search retrieves relevant documents by meaning rather than exact keywords."
+  ],
+  "encoding_format": "float"
+}
