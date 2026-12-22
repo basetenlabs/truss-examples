@@ -1763,6 +1763,593 @@
           ]
         }
       ]
+    },
+    {
+      "event": "published_run",
+      "measured_at": "2026-12-22T13:42:22.575610Z",
+      "run_id": "run-244cfccf5134",
+      "config_digest": "167a592d44d3d60a0b8330e702631fff3cd6119bff1da45a1cf9d4780ac78a9f",
+      "bench_code_sha": "e77c5b6fddedb0652121a8dccb3b34026c768437",
+      "listing": "baseten/nemotron-3-5-transcribe-30b-a4b",
+      "deployment_id": "qz5jp5o",
+      "hardware": {
+        "instance_type": "RTX-PRO-6000 - 1 RTX Pro 6000 GPU, 96GB VRAM",
+        "gpu_type": "RTX-PRO-6000",
+        "gpu_count": 1,
+        "replicas": 1
+      },
+      "cells": [
+        {
+          "bench": "data=pipecat",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 266.17513597011566,
+              "e2e_latency_p90_ms": 294.42587681114674,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 3.85,
+              "error_rate": 0.0,
+              "audio_rtf_x": 38.13
+            },
+            {
+              "concurrency": 96,
+              "scenario": "stt@c96",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 883.3085931837559,
+              "e2e_latency_p90_ms": 1289.2206124961376,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 102.48333333333333,
+              "error_rate": 0.0,
+              "audio_rtf_x": 1010.86
+            }
+          ]
+        },
+        {
+          "bench": "data=podcast-5min",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 2839.4760340452194,
+              "e2e_latency_p90_ms": 2925.835570320487,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.3541666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 106.25
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt@c4",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 3566.736776381731,
+              "e2e_latency_p90_ms": 3689.1008988022804,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 1.1166666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 335.0
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 5231.2018275260925,
+              "e2e_latency_p90_ms": 5364.944791421294,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 3.066666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 920.0
+            }
+          ]
+        },
+        {
+          "bench": "data=podcast-30min",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 17081.539316102862,
+              "e2e_latency_p90_ms": 17227.53861732781,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.056666666666666664,
+              "error_rate": 0.0,
+              "audio_rtf_x": 102.0
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt@c4",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 21652.97919139266,
+              "e2e_latency_p90_ms": 22065.567925572395,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.18666666666666668,
+              "error_rate": 0.0,
+              "audio_rtf_x": 336.0
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 35713.187366724014,
+              "e2e_latency_p90_ms": 36142.67790131271,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.4266666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 768.0
+            }
+          ]
+        },
+        {
+          "bench": "data=podcast-10s",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 307.10674449801445,
+              "e2e_latency_p90_ms": 319.5937667042017,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 3.216666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 32.17
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt@c4",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 369.3919312208891,
+              "e2e_latency_p90_ms": 383.68389941751957,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 10.875,
+              "error_rate": 0.0,
+              "audio_rtf_x": 108.75
+            },
+            {
+              "concurrency": 8,
+              "scenario": "stt@c8",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 420.884745195508,
+              "e2e_latency_p90_ms": 436.306094750762,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 18.933333333333334,
+              "error_rate": 0.0,
+              "audio_rtf_x": 189.33
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 480.67566752433777,
+              "e2e_latency_p90_ms": 515.2289792895317,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 33.38333333333333,
+              "error_rate": 0.0,
+              "audio_rtf_x": 333.83
+            },
+            {
+              "concurrency": 32,
+              "scenario": "stt@c32",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 579.832412302494,
+              "e2e_latency_p90_ms": 634.0466681867838,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 54.333333333333336,
+              "error_rate": 0.0,
+              "audio_rtf_x": 543.33
+            },
+            {
+              "concurrency": 64,
+              "scenario": "stt@c64",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 908.6822494864464,
+              "e2e_latency_p90_ms": 1009.7391791641712,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 70.10833333333333,
+              "error_rate": 0.0,
+              "audio_rtf_x": 701.08
+            }
+          ]
+        },
+        {
+          "bench": "data=podcast-30s",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 482.40291327238083,
+              "e2e_latency_p90_ms": 519.279221072793,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 1.9833333333333334,
+              "error_rate": 0.0,
+              "audio_rtf_x": 59.5
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt@c4",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 604.6867240220308,
+              "e2e_latency_p90_ms": 629.7218333929777,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 6.6,
+              "error_rate": 0.0,
+              "audio_rtf_x": 198.0
+            },
+            {
+              "concurrency": 8,
+              "scenario": "stt@c8",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 681.4926881343126,
+              "e2e_latency_p90_ms": 726.6389522701502,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 11.55,
+              "error_rate": 0.0,
+              "audio_rtf_x": 346.5
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 761.1500229686499,
+              "e2e_latency_p90_ms": 849.6194258332253,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 20.533333333333335,
+              "error_rate": 0.0,
+              "audio_rtf_x": 616.0
+            },
+            {
+              "concurrency": 32,
+              "scenario": "stt@c32",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 967.468598857522,
+              "e2e_latency_p90_ms": 1047.8349179029465,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 32.81666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 984.5
+            },
+            {
+              "concurrency": 64,
+              "scenario": "stt@c64",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1709.0690936893225,
+              "e2e_latency_p90_ms": 1826.2010011821985,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 37.31666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 1119.5
+            }
+          ]
+        },
+        {
+          "bench": "data=podcast-1min",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 809.8002448678017,
+              "e2e_latency_p90_ms": 839.6646659821272,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 1.2333333333333334,
+              "error_rate": 0.0,
+              "audio_rtf_x": 74.0
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt@c4",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1030.9662986546755,
+              "e2e_latency_p90_ms": 1146.6526743024588,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 3.8833333333333333,
+              "error_rate": 0.0,
+              "audio_rtf_x": 233.0
+            },
+            {
+              "concurrency": 8,
+              "scenario": "stt@c8",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1063.5789446532726,
+              "e2e_latency_p90_ms": 1151.0188039392233,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 7.466666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 448.0
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1261.6159543395042,
+              "e2e_latency_p90_ms": 1335.1891338825226,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 12.666666666666666,
+              "error_rate": 0.0,
+              "audio_rtf_x": 760.0
+            },
+            {
+              "concurrency": 32,
+              "scenario": "stt@c32",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1658.277416601777,
+              "e2e_latency_p90_ms": 1729.4906489551067,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 19.466666666666665,
+              "error_rate": 0.0,
+              "audio_rtf_x": 1168.0
+            },
+            {
+              "concurrency": 64,
+              "scenario": "stt@c64",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 3195.7921739667654,
+              "e2e_latency_p90_ms": 3312.8941617906094,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 19.741666666666667,
+              "error_rate": 0.0,
+              "audio_rtf_x": 1184.5
+            }
+          ]
+        },
+        {
+          "bench": "data=podcast-1hr",
+          "kind": "perf.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt@c1",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 12405.887596309185,
+              "e2e_latency_p90_ms": 12565.875370055437,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.08125,
+              "error_rate": 0.0,
+              "audio_rtf_x": 292.5
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt@c4",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 17303.774306550622,
+              "e2e_latency_p90_ms": 17576.07758231461,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.22916666666666666,
+              "error_rate": 0.0,
+              "audio_rtf_x": 825.0
+            },
+            {
+              "concurrency": 8,
+              "scenario": "stt@c8",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 23451.13317295909,
+              "e2e_latency_p90_ms": 23734.663927927613,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.35,
+              "error_rate": 0.0,
+              "audio_rtf_x": 1260.0
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt@c16",
+              "ttft_p50_ms": 0.0,
+              "ttft_p90_ms": 0.0,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 39123.13472107053,
+              "e2e_latency_p90_ms": 39683.61635878682,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.3958333333333333,
+              "error_rate": 0.0,
+              "audio_rtf_x": 1425.0
+            }
+          ]
+        },
+        {
+          "bench": "quality",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "mu-bench-full:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.7648677088755674
+            },
+            {
+              "task": "pipecat:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.9840670170827858
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-ami-cleaned",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "ami-cleaned:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.9056686258318356
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-earnings22-cleaned-aa-chunked",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "earnings22-cleaned-aa-chunked:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.9500519615484542
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-gigaspeech-cleaned-1in4",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "gigaspeech-cleaned-1in4:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.9275182915169631
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-spgispeech-1in8",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "spgispeech-1in8:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.9700016509823345
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-urgent2024",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "urgent2024:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.8914532218926935
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-monsoon-en-in",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "monsoon-en-in:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.959278888456895
+            }
+          ]
+        },
+        {
+          "bench": "quality-open-asr-leaderboard-voxpopuli-cleaned-aa",
+          "kind": "quality.stt_transcription",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "voxpopuli-cleaned-aa:open_asr",
+              "error_rate": 0.0,
+              "accuracy": 0.98279061920027
+            }
+          ]
+        }
+      ]
     }
   ]
 }
