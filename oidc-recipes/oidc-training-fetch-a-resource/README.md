@@ -8,7 +8,7 @@ This recipe is the training-job version of [`oidc-fetch-a-resource`](../oidc-fet
 This recipe requires Truss 0.18.45 or later.
 
 1. Run `truss whoami --show-oidc` to get your Baseten organization and team IDs.
-2. Fill in the values at the top of [`setup.sh`](setup.sh). Leave `TRAINING_PROJECT_ID` as `*` to trust every training project in the team, or set it to one project's ID.
+2. Fill in the values at the top of [`setup.sh`](setup.sh). Leave `TRAINING_PROJECT_ID` as `*` to trust every training project in the team, or set it to one project's ID. Pick a new `ROLE_NAME`: the script stops if the role exists and it didn't create it.
 3. Run `./setup.sh`. If you sign in with AWS SSO, run `AWS_PROFILE=<profile> ./setup.sh`.
 4. Copy the printed role, region, bucket, and key into [`config.py`](config.py).
 5. Start the job with `truss train push config.py`. If your organization has several teams, add `--team <name>`.

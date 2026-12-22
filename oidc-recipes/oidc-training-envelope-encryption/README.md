@@ -71,7 +71,7 @@ Get the Baseten OIDC identifiers:
 truss whoami --show-oidc
 ```
 
-Fill in the values at the top of [`setup.sh`](setup.sh), then run it. If you sign in with AWS SSO, run `AWS_PROFILE=<profile> ./setup.sh`.
+Fill in the values at the top of [`setup.sh`](setup.sh), then run it. Pick a new `ROLE_NAME`: the script stops if the role exists and it didn't create it. If you sign in with AWS SSO, run `AWS_PROFILE=<profile> ./setup.sh`.
 
 ```bash
 ./setup.sh

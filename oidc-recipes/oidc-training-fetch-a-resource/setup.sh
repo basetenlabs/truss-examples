@@ -9,7 +9,7 @@ AWS_REGION=""      # AWS region for the S3 bucket (e.g. us-west-2)
 S3_BUCKET=""       # S3 bucket name (to be created)
 S3_KEY=""          # S3 object key (like a file path)
 BUCKET_TEXT=""     # Text to store in the S3 object
-ROLE_NAME=""       # IAM role name (created or updated)
+ROLE_NAME=""       # New IAM role name (a rerun reuses the role this script created)
 BASETEN_ORG_ID=""  # From `truss whoami --show-oidc`
 BASETEN_TEAM_ID="" # From `truss whoami --show-oidc`
 TRAINING_PROJECT_ID="*" # Optional: a training project ID to trust only that project's jobs
@@ -82,6 +82,24 @@ if [[ "${caller_account}" != "${AWS_ACCOUNT_ID}" ]]; then
 fi
 
 echo "Authenticated to AWS account ${caller_account}."
+
+# Reuse only a role this script created: every training job the trust policy
+# matches can use all of the role's permissions.
+ROLE_TAG_KEY="baseten-oidc-recipe"
+ROLE_TAG_VALUE="oidc-training-fetch-a-resource"
+role_exists=false
+if aws iam get-role --role-name "${ROLE_NAME}" >/dev/null 2>&1; then
+  role_tag=$(aws iam list-role-tags \
+    --role-name "${ROLE_NAME}" \
+    --query "Tags[?Key=='${ROLE_TAG_KEY}'].Value" \
+    --output text)
+  if [[ "${role_tag}" != "${ROLE_TAG_VALUE}" ]]; then
+    echo "error: IAM role ${ROLE_NAME} already exists and was not created by this script." >&2
+    echo "Set ROLE_NAME to a new role name. Baseten training jobs will be able to use every permission on this role." >&2
+    exit 1
+  fi
+  role_exists=true
+fi
 
 # ──────────────────────────────────
 # 2. Create the S3 bucket
@@ -166,7 +184,7 @@ EOF
 # ──────────────────────────────────
 # 6. Create or update the IAM role w/ above trust policy
 # ──────────────────────────────────
-if aws iam get-role --role-name "${ROLE_NAME}" >/dev/null 2>&1; then
+if [[ "${role_exists}" == true ]]; then
   echo "Updating IAM role ${ROLE_NAME}..."
   aws iam update-assume-role-policy \
     --role-name "${ROLE_NAME}" \
@@ -177,6 +195,7 @@ else
     --role-name "${ROLE_NAME}" \
     --assume-role-policy-document "${TRUST_POLICY}" \
     --description "Baseten OIDC role for training jobs" \
+    --tags "Key=${ROLE_TAG_KEY},Value=${ROLE_TAG_VALUE}" \
     >/dev/null
 fi
 
