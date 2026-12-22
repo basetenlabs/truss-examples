@@ -28,7 +28,7 @@ case "${KV_CACHE_DTYPE}" in
     auto|fp8|fp8_e4m3|bfloat16) ;;
     *) echo "NEMOTRON_KV_CACHE_DTYPE must be auto, fp8, fp8_e4m3 or bfloat16, got '${KV_CACHE_DTYPE}'" >&2; exit 1 ;;
 esac
-GPU_UTIL="${NEMOTRON_GPU_MEMORY_UTILIZATION:-0.88}"
+GPU_UTIL="${NEMOTRON_GPU_MEMORY_UTILIZATION:-0.82}"
 if [[ ! "${GPU_UTIL}" =~ ^0\.[0-9]+$ ]]; then
     echo "NEMOTRON_GPU_MEMORY_UTILIZATION must be a fraction like 0.90, got '${GPU_UTIL}'" >&2
     exit 1

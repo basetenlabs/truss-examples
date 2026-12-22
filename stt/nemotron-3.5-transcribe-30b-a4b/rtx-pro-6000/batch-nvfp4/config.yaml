@@ -135,9 +135,10 @@ environment_variables:
   # Knobs read by start.sh (start.sh's fallbacks match these values):
   # NEMOTRON_KV_CACHE_DTYPE: --kv-cache-dtype; the NVFP4 card needs "fp8".
   # NEMOTRON_GPU_MEMORY_UTILIZATION: --gpu-memory-utilization; NVFP4 MTP8 OOMs in the rejection
-  #   sampler at 256 concurrent short clips with 0.94.
+  #   sampler at 256 concurrent short clips with 0.94, and in production at ~85 req/s per
+  #   replica with 0.88 (log_softmax over the accepted logits needs 1.2-1.4 GiB more).
   NEMOTRON_KV_CACHE_DTYPE: "fp8"
-  NEMOTRON_GPU_MEMORY_UTILIZATION: "0.88"
+  NEMOTRON_GPU_MEMORY_UTILIZATION: "0.82"
   # Server-side long-audio chunking (data/chunk_proxy.py, README "Long audio"), ported from
   # the H100 batch preset (#1195, 87626ae). On by default: 600 s chunks for audio over 2400 s.
   # "0" turns it off: vLLM serves :8000 directly (unless the guard is on). Set

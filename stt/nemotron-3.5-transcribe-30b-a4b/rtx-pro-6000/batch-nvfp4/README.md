@@ -14,7 +14,7 @@ configuration was chosen is recorded in the Model Scout study archive,
 | --- | --- |
 | Checkpoint | `BASETEN_MODEL_PATH=/app/checkpoint/nvfp4`, `NEMOTRON_KV_CACHE_DTYPE=fp8`, `VLLM_DISABLED_KERNELS=FlashInferFP8ScaledMMLinearKernel` |
 | Speculative decoding | MTP, 8 draft tokens (fixed in start.sh) |
-| Serving | `NEMOTRON_API_SERVER_COUNT=4`, `NEMOTRON_GPU_MEMORY_UTILIZATION=0.88`, `NEMOTRON_MAX_NUM_BATCHED_TOKENS=32768`, `NEMOTRON_MAX_NUM_SEQS=384`; prefix caching off |
+| Serving | `NEMOTRON_API_SERVER_COUNT=4`, `NEMOTRON_GPU_MEMORY_UTILIZATION=0.82`, `NEMOTRON_MAX_NUM_BATCHED_TOKENS=32768`, `NEMOTRON_MAX_NUM_SEQS=384`; prefix caching off |
 | Long audio | runaway guard on; chunking above 2,400 s into 600 s chunks; `NEMOTRON_CHUNK_DECODE_WORKERS=8` |
 | Audio encoder | `NEMOTRON_ENCODER_CUDA_GRAPHS=1`, `NEMOTRON_ENCODER_COMPILE=1` (with the Triton FlexAttention kernel), `VLLM_ENGINE_READY_TIMEOUT_S=1800` |
 | Proxy retry | `NEMOTRON_PROXY_RETRY=0` (opt-in; see below) |
