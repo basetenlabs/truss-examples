@@ -17,5 +17,5 @@ resources:
   accelerator: T4
   memory: 2Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages: []

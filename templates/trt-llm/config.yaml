@@ -16,5 +16,5 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 256
-secrets: {}
+runtime_secrets: []
 system_packages: []

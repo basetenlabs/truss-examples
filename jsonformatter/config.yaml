@@ -10,5 +10,5 @@ requirements:
 - accelerate
 resources:
   accelerator: A10G
-secrets: {}
+runtime_secrets: []
 system_packages: []

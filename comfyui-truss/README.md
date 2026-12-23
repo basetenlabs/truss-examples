@@ -57,7 +57,7 @@ requirements:
 resources:
   accelerator: A100
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages:
   - wget
   - ffmpeg

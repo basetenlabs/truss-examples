@@ -7,5 +7,5 @@ requirements_file: requirements.txt
 resources:
   accelerator: A10G
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages: []

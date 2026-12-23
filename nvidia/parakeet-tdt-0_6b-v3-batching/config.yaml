@@ -18,8 +18,8 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 128
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 model_cache:
   - repo_id: nvidia/parakeet-tdt-0.6b-v3
     revision: main

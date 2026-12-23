@@ -30,8 +30,8 @@ cache_internal:
 resources:
   accelerator: B200:8
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 runtime:
   predict_concurrency : 32
 model_name: Cogito V2 Preview Llama 405B vLLM

@@ -66,5 +66,5 @@ environment_variables: {}
 requirements: []
 system_packages: []
 external_package_dirs: []
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token

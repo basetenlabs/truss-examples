@@ -34,6 +34,6 @@ resources:
   accelerator: A10G
   memory: 25Gi
   use_gpu: true
-secrets:
-  hf_access_token: "ENTER HF ACCESS TOKEN HERE"
+runtime_secrets:
+  - hf_access_token
 system_packages: []

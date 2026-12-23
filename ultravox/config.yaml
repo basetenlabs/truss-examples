@@ -16,6 +16,6 @@ requirements:
 resources:
   accelerator: A100
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages:
 - python3.10-venv

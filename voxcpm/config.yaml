@@ -1,7 +1,7 @@
 model_name: VoxCPM2
 python_version: py312
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 weights:
   - source: "hf://openbmb/VoxCPM2@main"
     mount_location: "/models/VoxCPM2"

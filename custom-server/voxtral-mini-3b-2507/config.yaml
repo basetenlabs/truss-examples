@@ -35,7 +35,7 @@ resources:
 runtime:
   predict_concurrency: 16
 model_name: Voxtral Mini 3B 2507
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 requirements:
   - vllm[audio]

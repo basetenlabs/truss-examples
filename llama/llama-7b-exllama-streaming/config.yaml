@@ -12,5 +12,5 @@ resources:
   cpu: '1'
   memory: 2Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages: []

@@ -23,7 +23,7 @@ resources:
   cpu: 3500m
   memory: 20Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages:
 - ffmpeg
 - libsm6

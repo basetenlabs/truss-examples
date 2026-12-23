@@ -21,11 +21,11 @@ This Truss is primarily config driven. This means that most settings you'll need
 
 - `tokenizer_repository` (str): Engines do not come bundled with their own tokenizer. This is the Huggingface repository where we can find a tokenizer. Tokenizers can be private or public.
 
-If the engine and repository tokenizers are private, you'll need to update the `secrets` section of the `config.yaml` as follows:
+If the engine and repository tokenizers are private, you'll need to list `hf_access_token` in the `runtime_secrets` section of the `config.yaml` as follows:
 
 ```
-secrets:
- hf_access_token: "my_hf_api_key"
+runtime_secrets:
+ - hf_access_token
 ```
 
 ### Performance

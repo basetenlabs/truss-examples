@@ -44,7 +44,7 @@ resources:
   memory: 16Gi
 runtime:
   predict_concurrency: 16
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 environment_variables: {}
 system_packages: []

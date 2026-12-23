@@ -21,7 +21,7 @@ resources:
   memory: 16Gi
   use_gpu: false
   accelerator: null
-secrets: {}
+runtime_secrets: []
 # The system_packages section is the other important bit here, you can
 # add any package that's available via `apt` on Debian.
 system_packages:

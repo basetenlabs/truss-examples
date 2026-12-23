@@ -41,7 +41,7 @@ resources:
 # Truss also has provisions for adding other runtime options
 # packages. In this example, we don't need these, so we leave
 # this empty for now.
-secrets: {}
+runtime_secrets: []
 system_packages: []
 environment_variables: {}
 external_package_dirs: []

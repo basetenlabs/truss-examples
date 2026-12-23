@@ -18,7 +18,7 @@ resources:
   cpu: "1"
   memory: 24Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages: []
 trt_llm:
   build:

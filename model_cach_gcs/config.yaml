@@ -9,7 +9,8 @@ resources:
 build:
   secret_to_path_mapping:
     gcs-service-account-jsn: /secrets/gcs-service-account-jsn
-secrets: { gcs-service-account-jsn: null } # null is encouraged, as this will automatically use the one provided by baseten.co
+runtime_secrets:
+  - gcs-service-account-jsn
 weights:
   - source: "gs://llama-3-2-1b-instruct/"
     mount_location: "/weights/llama"

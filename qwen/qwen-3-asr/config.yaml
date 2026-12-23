@@ -10,8 +10,8 @@ model_metadata:
   tags:
     - openai-compatible
 model_name: Qwen3-ASR-1.7B
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 base_image:
   image:  vllm/vllm-openai:nightly-070c811d6f74c55302557878f5982411a3346b4d
 docker_server:

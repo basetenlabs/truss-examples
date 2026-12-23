@@ -17,8 +17,8 @@ resources:
 # To make the `hf_access_token` available in the Truss, we need to include
 # it in the config. Setting the value to `null` here means that the value
 # will be set by the Baseten secrets manager.
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages: []
 # # Deploying the model
 #

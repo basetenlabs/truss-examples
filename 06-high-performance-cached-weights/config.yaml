@@ -33,7 +33,7 @@ resources:
   memory: 30Gi
   use_gpu: True
   accelerator: A10G
-secrets: {}
+runtime_secrets: []
 # # Deploy the model
 #
 # Deploy the model like you would other Trusses, with:

@@ -10,5 +10,5 @@ requirements:
 resources:
   accelerator: H100
   use_gpu: True
-secrets: {}
+runtime_secrets: []
 system_packages: []

@@ -29,8 +29,8 @@ environment_variables:
 resources:
   accelerator: H100:4
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 runtime:
   predict_concurrency : 256
 model_name: Llama 4 Scout 17B 16E Instruct H100 TP 4

@@ -16,8 +16,8 @@ requirements:
 resources:
   accelerator: A100
   use_gpu: true
-secrets:
-  hf_access_token: ""
+runtime_secrets:
+  - hf_access_token
 system_packages:
   - ffmpeg
   - libsm6

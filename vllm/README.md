@@ -29,8 +29,8 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 128
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 ```
 
 ### Basic options using multiple GPUs
@@ -55,8 +55,8 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 128
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 ```
 
 ### Use vLLM's OpenAI compatible server
@@ -86,8 +86,8 @@ requirements:
 resources:
   accelerator: T4
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages: []
 runtime:
   predict_concurrency: 128
@@ -116,8 +116,8 @@ requirements:
 resources:
   accelerator: A100
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages:
 - python3.10-venv
 ```

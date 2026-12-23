@@ -155,8 +155,8 @@ resources:
   cpu: '1'
   memory: 10Gi
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages: []
 trt_llm:
   build:
