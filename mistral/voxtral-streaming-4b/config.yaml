@@ -1,6 +1,6 @@
 model_name: Voxtral-Mini-4B-Realtime-2602
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 environment_variables:
   VLLM_DISABLE_COMPILE_CACHE: "1"
 base_image:

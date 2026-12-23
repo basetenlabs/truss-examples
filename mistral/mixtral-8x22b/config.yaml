@@ -18,6 +18,6 @@ requirements:
 resources:
   accelerator: A100:4
   use_gpu: true
-secrets:
-  hf_access_token: "ENTER HF ACCESS TOKEN HERE"
+runtime_secrets:
+  - hf_access_token
 system_packages: []

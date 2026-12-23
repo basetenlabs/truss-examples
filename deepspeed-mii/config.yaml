@@ -24,7 +24,7 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 256
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages:
 - cuda-toolkit-12-2

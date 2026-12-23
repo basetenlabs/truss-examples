@@ -15,5 +15,5 @@ resources:
   accelerator: A10G
   memory: 25Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages: []

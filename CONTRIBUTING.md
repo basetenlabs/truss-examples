@@ -60,8 +60,8 @@ If the model requires HuggingFace (e.g. Llama 2), always call the secret `hf_acc
 Example:
 
 ```yaml
-secrets:
-  hf_access_token: "ENTER HF ACCESS TOKEN HERE"
+runtime_secrets:
+  - hf_access_token
 ```
 
 ### Hardware requirements

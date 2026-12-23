@@ -6,8 +6,8 @@ model_metadata:
     voice_name: my_voice
     ref_text: "Transcript of the reference audio."
     ref_audio: "data:audio/wav;base64,<base64-encoded-reference-audio>"
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages:
   - sox
   - ffmpeg

@@ -20,8 +20,8 @@ requirements:
 resources:
   accelerator: A10G
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 system_packages: []
 # # Deploy the model
 #

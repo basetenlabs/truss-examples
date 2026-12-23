@@ -15,8 +15,8 @@ resources:
   accelerator: H100
   use_gpu: true
 model_name: Personaplex 7V H100
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 runtime:
   transport:
     kind: websocket

@@ -16,7 +16,7 @@ resources:
 weights:
   - source: "hf://htrivedi99/whisper-torchserve@main"
     mount_location: "/models/whisper-torchserve"
-secrets: {}
+runtime_secrets: []
 system_packages:
   - ffmpeg
   - openjdk-11-jdk

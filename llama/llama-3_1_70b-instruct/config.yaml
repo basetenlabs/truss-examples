@@ -11,7 +11,7 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 128
-secrets:
-  hf_access_token: ""
+runtime_secrets:
+  - hf_access_token
 system_packages:
   - python3.10-venv

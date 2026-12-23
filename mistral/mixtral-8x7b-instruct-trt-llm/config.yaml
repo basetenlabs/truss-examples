@@ -36,5 +36,5 @@ resources:
 runtime:
   num_workers: 1
   predict_concurrency: 256
-secrets: {}
+runtime_secrets: []
 system_packages: []

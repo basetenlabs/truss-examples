@@ -166,9 +166,9 @@ runtime:
   transport:
     kind: http
 
-secrets:
-  dd_api_key: null
-  hf_access_token: null
+runtime_secrets:
+  - dd_api_key
+  - hf_access_token
 ```
 
 ### Configuration Breakdown

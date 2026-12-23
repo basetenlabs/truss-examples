@@ -17,7 +17,7 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 1
-secrets: {}
+runtime_secrets: []
 system_packages:
 - espeak-ng
 weights:

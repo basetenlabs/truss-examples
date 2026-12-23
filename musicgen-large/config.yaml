@@ -23,6 +23,6 @@ resources:
   cpu: '3'
   memory: 14Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages:
 - ffmpeg

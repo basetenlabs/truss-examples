@@ -53,8 +53,8 @@ runtime:
     restart_threshold_seconds: 900
     stop_traffic_threshold_seconds: 300
 
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 
 environment_variables: {}
 requirements: []

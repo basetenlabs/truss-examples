@@ -25,7 +25,7 @@ resources:
   cpu: 3500m
   memory: 20Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 # ## System Packages
 #
 # Running diffusers requires `ffmpeg` and a couple other system

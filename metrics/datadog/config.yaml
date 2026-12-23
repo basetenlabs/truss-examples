@@ -37,6 +37,6 @@ resources:
 runtime:
   predict_concurrency: 32
 model_name: truss_fastapi_datadog
-secrets:
-  dd_api_key: null
-  hf_access_token: null
+runtime_secrets:
+  - dd_api_key
+  - hf_access_token

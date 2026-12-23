@@ -19,6 +19,6 @@ resources:
   cpu: 1000m
   memory: 10Gi
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages:
 - python3-opencv

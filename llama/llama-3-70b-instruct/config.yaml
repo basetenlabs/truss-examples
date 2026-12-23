@@ -16,6 +16,6 @@ requirements:
 resources:
   accelerator: H100:2
   use_gpu: true
-secrets:
-  hf_access_token: "your api key"
+runtime_secrets:
+  - hf_access_token
 system_packages: []

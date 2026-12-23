@@ -29,5 +29,5 @@ resources:
   use_gpu: true
 runtime:
   predict_concurrency: 32
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token

@@ -16,5 +16,5 @@ environment_variables:
   HF_TOKEN: null
 runtime:
   predict_concurrency: 8
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token

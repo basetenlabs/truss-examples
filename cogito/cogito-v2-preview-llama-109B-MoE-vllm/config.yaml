@@ -28,8 +28,8 @@ environment_variables:
 resources:
   accelerator: H100:4
   use_gpu: true
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 runtime:
   predict_concurrency : 32
 model_name: Cogito V2 Preview Llama 109B MoE vLLM

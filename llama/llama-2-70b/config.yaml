@@ -27,6 +27,6 @@ resources:
   cpu: '3'
   memory: 14Gi
   use_gpu: true
-secrets:
-  hf_token: ENTER HF API KEY HERE
+runtime_secrets:
+  - hf_token
 system_packages: []

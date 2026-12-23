@@ -16,8 +16,8 @@ resources:
 runtime:
   predict_concurrency: 8
 model_name: Parakeet TDT 0.6B V2
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 requirements:
   - nemo_toolkit[asr]
   - requests

@@ -6,7 +6,8 @@ resources:
   cpu: "1"
   memory: 8Gi
   use_gpu: false
-secrets: { hf_access_token: null } # null is encouraged, as this will automatically use the one provided by baseten.co
+runtime_secrets:
+  - hf_access_token
 weights:
   - source: "hf://madebyollin/sdxl-vae-fp16-fix@207b116dae70ace3637169f1ddd2434b91b3a8cd"
     mount_location: "/weights/sdxl-vae-fp16"

@@ -26,5 +26,5 @@ requirements:
 resources:
   accelerator: T4
   use_gpu: true
-secrets: {}
+runtime_secrets: []
 system_packages: []

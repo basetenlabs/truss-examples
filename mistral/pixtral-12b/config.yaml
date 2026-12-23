@@ -34,8 +34,8 @@ model_metadata:
     - multimodal
 model_name: Pixtral 12B
 python_version: py311
-secrets:
-  hf_access_token: null
+runtime_secrets:
+  - hf_access_token
 requirements:
   - vllm==0.6.1
 resources:

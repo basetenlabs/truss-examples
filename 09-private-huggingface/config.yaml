@@ -14,11 +14,10 @@ resources:
   memory: 2Gi
   use_gpu: false
   accelerator: null
-# To make the `hf_access_token` available in the Truss, we need to include
-# it in the config. Setting the value to `null` here means that the value
-# will be set by the Baseten secrets manager.
-secrets:
-  hf_access_token: null
+# To make the `hf_access_token` available in the Truss, list its name in
+# `runtime_secrets`. The value comes from the Baseten secrets manager.
+runtime_secrets:
+  - hf_access_token
 system_packages: []
 # # Deploying the model
 #

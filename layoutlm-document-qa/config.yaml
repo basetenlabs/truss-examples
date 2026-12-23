@@ -21,6 +21,6 @@ resources:
   cpu: '4'
   memory: 16Gi
   use_gpu: false
-secrets: {}
+runtime_secrets: []
 system_packages:
 - tesseract-ocr

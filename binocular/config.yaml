@@ -19,5 +19,5 @@ requirements:
 - git+https://github.com/ahans30/Binoculars.git
 resources:
   accelerator: A10G:2
-secrets: {}
+runtime_secrets: []
 system_packages: []
