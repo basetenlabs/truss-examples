@@ -1236,7 +1236,7 @@ def generate_deployment(dp: Deployment):
     is_gated_notice = (
         "Note: [This is a gated/private model] Retrieve your Hugging Face token from the [settings](https://huggingface.co/settings/tokens). "
         "Set your Hugging Face token as a Baseten secret [here](https://app.baseten.co/settings/secrets) with the key `hf_access_token`. "
-        "Do not set the actual value of key in the config.yaml. `hf_access_token: null` is fine - the true value will be fetched from the secret store."
+        "Do not set the actual value of the key in the config.yaml: the value is fetched from the secret store."
         if dp.is_gated
         else ""
     )
