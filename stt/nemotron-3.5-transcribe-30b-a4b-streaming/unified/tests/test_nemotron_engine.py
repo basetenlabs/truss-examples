@@ -32,6 +32,7 @@ from nemotron_stt.engine import (
     parse_response,
     pcm_to_wav,
     in_wrong_script,
+    mostly_right_script,
     prompt_for,
     request_body,
 )
@@ -263,6 +264,101 @@ async def test_a_second_wrong_script_decode_is_no_words():
     async with _client(handler) as client:
         assert await _SidecarEngine(client).transcribe(ONE_SECOND, "en") == ("", "en")
     assert len(seen) == 2
+
+
+BETA = "The doctor said the β blockers should help with that."
+
+
+@pytest.mark.parametrize(
+    ("text", "mostly"),
+    [(BETA, True), ("I said 你好.", False), ("L I 点儿 C O M", False), ("三不满。", False), ("", False), ("12.", False)],
+)
+def test_mostly_right_script(text, mostly):
+    assert mostly_right_script(text) is mostly
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [True, False], ids=["batch", "streaming"])
+@pytest.mark.parametrize(
+    ("first", "retry", "kept"),
+    [(BETA, BETA + " Yes.", BETA + " Yes."), (BETA, "", BETA), (BETA, "三不满。", BETA), ("三不满。", BETA, BETA)],
+    ids=["both-stray", "blank-retry", "foreign-retry", "foreign-first"],
+)
+async def test_batch_keeps_a_stray_foreign_letter_and_streaming_does_not(first, retry, kept, batch, caplog):
+    seen, handler = _scripted(first, retry)
+    with caplog.at_level("DEBUG"):
+        async with _client(handler) as client:
+            decode = _SidecarEngine(client, fail_unrecovered=batch).transcribe(ONE_SECOND, "en")
+            assert await decode == (kept if batch else "", "en")
+    assert len(seen) == 2
+    # Zero data retention.
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "β" not in logged and "doctor" not in logged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch", [True, False], ids=["batch", "streaming"])
+async def test_a_stray_foreign_letter_survives_a_runaway_retry_in_batch(batch):
+    replies = [(BETA, "stop"), ("a a a", "length")]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        text, finish = replies.pop(0)
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": text}, "finish_reason": finish}]}
+        )
+
+    async with _client(handler) as client:
+        decode = _SidecarEngine(client, fail_unrecovered=batch).transcribe(ONE_SECOND, "en")
+        if batch:
+            assert await decode == (BETA, "en")
+        else:
+            with pytest.raises(TurnDecodeError):
+                await decode
+    assert replies == []
+
+
+def _dropping(*errors):
+    """A sidecar that raises each of ``errors`` in turn, then answers."""
+    pending, calls = list(errors), []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.content)
+        if pending:
+            raise pending.pop(0)("SECRET", request=request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "hello"}}]})
+
+    return calls, handler
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError])
+async def test_a_dropped_connection_is_retried_once(error, caplog):
+    calls, handler = _dropping(error)
+    with caplog.at_level("DEBUG"):
+        async with _client(handler) as client:
+            assert await _SidecarEngine(client).transcribe(ONE_SECOND) == ("hello", None)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert error.__name__ in logged and "SECRET" not in logged
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("errors", "raised", "sent"),
+    [
+        ((httpx.ReadError, httpx.ReadError), httpx.ReadError, 2),
+        ((httpx.ReadError, httpx.ConnectError), httpx.ConnectError, 2),
+        ((httpx.ReadTimeout,), httpx.ReadTimeout, 1),
+        ((httpx.ConnectError,), httpx.ConnectError, 1),
+    ],
+    ids=["dropped-twice", "sidecar-died", "timeout", "sidecar-down"],
+)
+async def test_other_connection_failures_still_fail(errors, raised, sent):
+    calls, handler = _dropping(*errors)
+    async with _client(handler) as client:
+        with pytest.raises(raised):
+            await _SidecarEngine(client).transcribe(ONE_SECOND)
+    assert len(calls) == sent
 
 
 @pytest.mark.asyncio

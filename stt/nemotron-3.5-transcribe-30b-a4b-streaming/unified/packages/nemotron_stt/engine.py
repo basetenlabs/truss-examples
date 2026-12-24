@@ -92,6 +92,12 @@ RETRY_INSTRUCTION = (
     "Every word is spoken in {language}: write the transcript in {language}. Do not transcribe "
     "background voices, television, radio, or other conversations."
 )
+#: In batch, a wrong-script decode the retry did not fix is kept when at most this share of its
+#: letters is foreign: a stray symbol ("β", "Ω") in a correct transcript, not a decode in another
+#: script. Streaming still drops the turn: there the letters are often background speech.
+MAX_FOREIGN_LETTER_SHARE = 0.1
+#: A connection to the sidecar that closed mid-request, which is retried once.
+_DROPPED_CONNECTION = (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)
 #: Speech runs ~3.3 output tokens per second of audio (11.7k for the 1 hr podcast); the cap is
 #: generous against that, and bounds a runaway decode.
 TOKENS_PER_AUDIO_S = 12
@@ -114,7 +120,7 @@ ANSWER_PREFIXES = ("i'm sorry", "i am sorry", "i cannot", "i can't", "as an ai")
 _ANSWER_OPENING = re.compile("(?:" + "|".join(map(re.escape, ANSWER_PREFIXES)) + r")\b")
 #: Guard outcomes since start, by event (counts only): first_capped, first_answer_opening,
 #: retries, retry_skipped_named_language, kept_named_language, repeat_capped, retry_empty,
-#: retry_answered, retry_agreed, recovered, empty_fallbacks.
+#: retry_answered, retry_agreed, recovered, empty_fallbacks (failed_chunks in batch).
 GUARD_COUNTS: collections.Counter[str] = collections.Counter()
 #: Per decode. A final decodes the whole turn; a long monologue is still seconds, not minutes.
 REQUEST_TIMEOUT_S = float(os.environ.get("NEMOTRON_REQUEST_TIMEOUT_S", "120"))
@@ -230,6 +236,14 @@ def in_wrong_script(text: str, language: str) -> bool:
     return any(_is_foreign_letter(ch) for ch in text)
 
 
+def mostly_right_script(text: str) -> bool:
+    """Whether ``text`` has letters, and at most ``MAX_FOREIGN_LETTER_SHARE`` of them foreign.
+    Only for a decode ``in_wrong_script`` flagged, so one in a Latin-script language."""
+    letters = [ch for ch in text if ch.isalpha()]
+    foreign = sum(map(_is_foreign_letter, letters))
+    return bool(letters) and foreign <= MAX_FOREIGN_LETTER_SHARE * len(letters)
+
+
 def max_tokens_for(pcm: bytes) -> int:
     """The decode budget for ``pcm``: the per-second rate plus slack."""
     return int(len(pcm) / BYTES_PER_SEC * TOKENS_PER_AUDIO_S) + 32
@@ -303,8 +317,14 @@ def parse_response(body: dict, pcm: bytes | None = None) -> str:
 class _SidecarEngine:
     """The model handle the backend holds: one decode, awaited."""
 
-    def __init__(self, client: httpx.AsyncClient) -> None:
+    def __init__(self, client: httpx.AsyncClient, *, fail_unrecovered: bool = False) -> None:
+        """``fail_unrecovered``: raise :class:`TurnDecodeError` for a decode that no retry
+        recovered, instead of returning no words. Set for batch, where no words means silence:
+        an error makes baseten-stt split the chunk, decode each half, and report what still
+        fails in ``failed_segments``. A live session keeps no words, so its turn never fails.
+        """
         self._client = client
+        self._fail_unrecovered = fail_unrecovered
 
     async def transcribe(
         self, pcm: bytes, language: str = "auto", context: GrantedContext | None = None
@@ -322,20 +342,52 @@ class _SidecarEngine:
             text = await self._decode(pcm, prompt)
         if in_wrong_script(text, language):
             # The instruction names the language but cannot force it, so ask once more, harder.
-            # A second miss is not the language the session asked for, so it is no words.
+            # If the retry misses too, it is not the language the session asked for, so it is
+            # unrecovered. So is a blank retry: the first decode heard speech, so it is not silence.
+            # Batch keeps a decode that is right but for a stray foreign letter: a chunk is minutes
+            # of speech, not one turn.
             name = LANGUAGE_NAMES[language]
-            retried = await self._decode(pcm, prompt + " " + RETRY_INSTRUCTION.format(language=name))
+            try:
+                retried = await self._decode(pcm, prompt + " " + RETRY_INSTRUCTION.format(language=name))
+            except TurnDecodeError:
+                if not (self._fail_unrecovered and mostly_right_script(text)):
+                    raise
+                retried = ""
             # No language or text in the log (zero data retention): only that it happened.
             logger.info("decode not in the requested script, retried: chars %d -> %d", len(text), len(retried))
-            text = "" if in_wrong_script(retried, language) else retried
+            if retried and not in_wrong_script(retried, language):
+                text = retried
+            else:
+                candidates = (retried, text) if self._fail_unrecovered else ()
+                kept = next((t for t in candidates if mostly_right_script(t)), None)
+                if kept is None:
+                    text = self._unrecovered("transcript was not in the requested language's script")
+                else:
+                    logger.info("kept a decode with a few letters of another script")
+                    text = kept
         return text, None if language == "auto" else language
+
+    def _unrecovered(self, message: str) -> str:
+        """No words, or in batch a failed chunk (see ``__init__``). ``message`` is static: it
+        reaches the client and the log, so it never quotes the decode."""
+        if self._fail_unrecovered:
+            raise TurnDecodeError(message)
+        return ""
 
     async def _decode(self, pcm: bytes, prompt: str) -> str:
         return parse_response(await self._post(pcm, prompt), pcm)
 
     async def _post(self, pcm: bytes, prompt: str) -> dict:
-        """One sidecar request; the response body."""
-        resp = await self._client.post("/v1/chat/completions", json=request_body(pcm, prompt))
+        """One sidecar request; the response body. Sent once more if its connection drops: a
+        decode is safe to repeat, and in batch the error would fail the whole file. A timeout or
+        a sidecar that is down (``ConnectError``) is not retried."""
+        body = request_body(pcm, prompt)
+        try:
+            resp = await self._client.post("/v1/chat/completions", json=body)
+        except _DROPPED_CONNECTION as e:
+            # The type only: an error's text can quote the request (zero data retention).
+            logger.warning("sidecar connection dropped, retrying once: %s", type(e).__name__)
+            resp = await self._client.post("/v1/chat/completions", json=body)
         resp.raise_for_status()
         return resp.json()
 
@@ -344,8 +396,9 @@ class _SidecarEngine:
     ) -> str:
         """A decode that answered instead of transcribing -- ran out of tokens, or opens like
         an answer -- is retried once under the card's ASR instruction (``as spoken`` under
-        ``"auto"``). A retry that answers too is no words, not a failed turn; one that repeats
-        the first decode word for word, unclipped, is what the caller said and is kept.
+        ``"auto"``). A retry that answers too is no words, not a failed turn (in batch, a failed
+        chunk: see ``_unrecovered``); one that repeats the first decode word for word,
+        unclipped, is what the caller said and is kept.
 
         Ported from the H100 preset as unified-nvfp4 has it: counts (GUARD_COUNTS) and the
         retry's added ms in its log lines. Counts, tokens and times only, never text or
@@ -406,14 +459,16 @@ class _SidecarEngine:
         retry_tokens: int | None,
         retry_ms: float,
     ) -> str:
-        """No words for a decode the guard could not recover; counts and one line, no text."""
-        GUARD_COUNTS["empty_fallbacks"] += 1
+        """A decode the guard could not recover: no words, or in batch a failed chunk. Counts
+        and one line, no text."""
+        GUARD_COUNTS["failed_chunks" if self._fail_unrecovered else "empty_fallbacks"] += 1
         logger.warning(
-            "decode answered, dropped: outcome=%s audio_s=%s first_capped=%s retry_sent=%s "
+            "decode answered, %s: outcome=%s audio_s=%s first_capped=%s retry_sent=%s "
             "retry_capped=%s tokens=%s/%s retry_ms=%.1f",
+            "failed" if self._fail_unrecovered else "dropped",
             outcome, _audio_s(pcm), capped, retry_sent, retry_capped, tokens, retry_tokens, retry_ms,
         )
-        return ""
+        return self._unrecovered("the model did not return a transcript for this audio")
 
 
 def _wait_for_sidecar(proc: subprocess.Popen, timeout_s: float) -> None:
@@ -733,6 +788,104 @@ def _supervise(proc: subprocess.Popen) -> None:
     os._exit(1)
 
 
+def _run_sidecar() -> None:
+    """The shared sidecar's process body: run ``start_vllm.sh`` (which execs ``vllm serve``),
+    pass SIGTERM and SIGINT on to it, and exit with its code.
+
+    It leads a process group of its own, set before anything is started in it, so
+    :meth:`SharedSidecar.shutdown` can kill vLLM with it: a SIGKILL can't be passed on."""
+    os.setpgid(0, 0)
+    proc = subprocess.Popen(["/bin/bash", SIDECAR_SCRIPT])
+
+    def forward(signum: int, _frame: object) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            proc.send_signal(signum)
+
+    signal.signal(signal.SIGTERM, forward)
+    signal.signal(signal.SIGINT, forward)
+    code = proc.wait()
+    logger.error("engine sidecar exited with code %s", code)
+    os._exit(code if code > 0 else 1)
+
+
+class SharedSidecar:
+    """One sidecar for every server process: baseten-stt's ``SharedEngine``.
+
+    With ``BASETEN_STT_PROCS`` above 1 and ``BASETEN_STT_SHARED_ENGINE`` naming
+    :func:`shared_sidecar`, the supervisor starts the sidecar once and each server process
+    reaches it over localhost, as a single process does; vLLM batches every process's decodes
+    in one engine. The server processes add CPU for the route's fetch, decode and cut, which
+    one process's preparing limit otherwise caps. The supervisor watches the sidecar's process
+    and takes the replica down if it exits, as :func:`_supervise` does for a single process.
+    """
+
+    def __init__(self, servers: int) -> None:
+        import multiprocessing
+
+        self._proc = multiprocessing.get_context("spawn").Process(
+            target=_run_sidecar, name="nemotron-sidecar"
+        )
+        self._proc.start()
+        self.clients = [SIDECAR_URL] * servers
+        logger.info("shared engine sidecar starting for %d server processes", servers)
+
+    def sentinels(self) -> list[int]:
+        return [self._proc.sentinel]
+
+    def wait_ready(self, timeout: float) -> None:
+        deadline = time.monotonic() + min(timeout, SIDECAR_STARTUP_TIMEOUT_S)
+        while True:
+            if not self._proc.is_alive():
+                raise RuntimeError(
+                    f"engine sidecar exited with code {self._proc.exitcode} before becoming healthy"
+                )
+            try:
+                with urllib.request.urlopen(f"{SIDECAR_URL}/health", timeout=5) as resp:
+                    if resp.status == 200:
+                        break
+            except (urllib.error.URLError, ConnectionError, TimeoutError):
+                pass
+            if time.monotonic() >= deadline:
+                raise RuntimeError("engine sidecar not healthy in time")
+            time.sleep(5)
+        if WARMUP:
+            _warmup()
+        logger.info("shared engine sidecar ready")
+
+    def shutdown(self, timeout: float | None) -> None:
+        """SIGTERM, up to ``timeout`` to stop, then SIGKILL to the sidecar's whole process group.
+
+        The group is killed even when the sidecar's process has gone: vLLM, or an engine process
+        it left behind, would otherwise keep the GPU memory and the port."""
+        if self._proc.is_alive():
+            self._proc.terminate()
+            self._proc.join(timeout)
+        # No such group: it is empty, or the process hasn't made it yet and so started nothing.
+        # macOS answers EPERM for a group with only a zombie left in it.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self._proc.pid, signal.SIGKILL)
+        if self._proc.is_alive():
+            self._proc.kill()
+            self._proc.join(5)
+
+
+def shared_sidecar(servers: int, max_sessions: int | None) -> SharedSidecar:
+    """``BASETEN_STT_SHARED_ENGINE=nemotron_stt.engine:shared_sidecar``."""
+    return SharedSidecar(servers)
+
+
+def _client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        base_url=SIDECAR_URL,
+        timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=5.0),
+        # One connection per concurrent decode, finals and partials alike; vLLM batches them.
+        # Idle connections expire after 2 s, before vLLM's uvicorn closes them at 5 s
+        # (VLLM_HTTP_TIMEOUT_KEEP_ALIVE); at httpx's default, also 5 s, a decode could go out on a
+        # connection the sidecar was closing and fail.
+        limits=httpx.Limits(max_connections=512, max_keepalive_connections=128, keepalive_expiry=2.0),
+    )
+
+
 def build() -> NemotronBackend:
     """The factory ``BASETEN_STT_BACKEND=nemotron_stt:build`` resolves to.
 
@@ -741,13 +894,31 @@ def build() -> NemotronBackend:
     The sidecar inherits this process's stdout and stderr, so its download and vLLM logs land
     in the deployment logs beside the server's.
     """
-    from nemotron_stt.backend import NemotronBackend
+    from nemotron_stt.backend import NemotronBackend, parse_max_turn_s
 
     if os.environ.get("NEMOTRON_ANSWER_GUARD", "1") not in ("0", "1"):
         raise ValueError(
             f"NEMOTRON_ANSWER_GUARD must be 0 or 1, got {os.environ.get('NEMOTRON_ANSWER_GUARD')!r}"
         )
     logger.info("answer guard %s", "on" if ANSWER_GUARD else "off")
+    # Parsed before the minutes-long engine start, so a bad value fails fast.
+    max_turn_s = parse_max_turn_s(os.environ.get("NEMOTRON_STT_MAX_TURN_S"))
+    from baseten_stt.server.multiproc import process_context
+
+    # A deployment serves one API, so this holds for every decode. Read here rather than through
+    # baseten_stt.batch, which the streaming preset's stt-server 0.4.1 does not have; the server
+    # itself refuses an unknown value.
+    fail_unrecovered = os.environ.get("BASETEN_STT_APIS", "").strip().lower() == "batch"
+    context = process_context()
+    if context is not None and context.engine_client is not None:
+        # One of several server processes sharing the supervisor's sidecar (SharedSidecar),
+        # which waits for it and warms it up before any server listens.
+        logger.info("using the shared engine sidecar as server %d of %d", context.index, context.count)
+        return NemotronBackend(
+            _SidecarEngine(_client(), fail_unrecovered=fail_unrecovered),
+            partial_window_s=PARTIAL_WINDOW_S,
+            max_turn_s=max_turn_s,
+        )
     logger.info("starting engine sidecar: %s", SIDECAR_SCRIPT)
     proc = subprocess.Popen(["/bin/bash", SIDECAR_SCRIPT])
     _wait_for_sidecar(proc, SIDECAR_STARTUP_TIMEOUT_S)
@@ -765,11 +936,10 @@ def build() -> NemotronBackend:
             proc.terminate()
             raise
     threading.Thread(target=_supervise, args=(proc,), name="sidecar-supervisor", daemon=True).start()
-    client = httpx.AsyncClient(
-        base_url=SIDECAR_URL,
-        timeout=httpx.Timeout(REQUEST_TIMEOUT_S, connect=5.0),
-        # One connection per concurrent decode, finals and partials alike; vLLM batches them.
-        limits=httpx.Limits(max_connections=512, max_keepalive_connections=128),
-    )
+    client = _client()
     logger.info("Nemotron 3.5 Transcribe sidecar ready, serving the baseten-stt protocol")
-    return NemotronBackend(_SidecarEngine(client), partial_window_s=PARTIAL_WINDOW_S)
+    return NemotronBackend(
+        _SidecarEngine(client, fail_unrecovered=fail_unrecovered),
+        partial_window_s=PARTIAL_WINDOW_S,
+        max_turn_s=max_turn_s,
+    )

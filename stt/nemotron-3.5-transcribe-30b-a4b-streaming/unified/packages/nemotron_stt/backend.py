@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 from typing import Protocol
 
 from baseten_stt.backend.base import BackendStream, OnPartial, STTBackend, TurnDecodeError
@@ -59,6 +60,26 @@ DEFAULT_PARTIAL_WINDOW_S = 8.0
 #: plugin uses for chunk tails (``_MIN_CHUNK_SIZE_SAMPLES``). Under 20 ms holds no word, so
 #: such a span is answered as empty rather than decoded.
 MIN_DECODE_SAMPLES = 320
+
+
+def parse_max_turn_s(raw: str | None) -> float | None:
+    """``NEMOTRON_STT_MAX_TURN_S``: the longest turn this backend declares, or ``None`` for none.
+
+    Declared per deployment, as Qwen3-ASR's ``QWEN_STT_MAX_TURN_S`` is. baseten-stt's batch route
+    applies no default cap, so a batch deployment must declare one or every file is decoded as a
+    single chunk. The batch preset (``stt/nemotron-3.5-transcribe-30b-a4b/unified``) sets it; the
+    streaming preset leaves it unset, so its turns keep baseten-stt's own 29 s cut. A
+    deployment's ``BASETEN_STT_MAX_TURN_S`` can lower what is declared here but not raise it.
+    """
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"NEMOTRON_STT_MAX_TURN_S must be a number of seconds, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"NEMOTRON_STT_MAX_TURN_S must be a positive number of seconds, got {raw!r}")
+    return value
 
 
 class _Engine(Protocol):
@@ -316,10 +337,16 @@ class NemotronBackend:
     """
 
     def __init__(
-        self, engine: _Engine, *, partial_window_s: float = DEFAULT_PARTIAL_WINDOW_S
+        self,
+        engine: _Engine,
+        *,
+        partial_window_s: float = DEFAULT_PARTIAL_WINDOW_S,
+        max_turn_s: float | None = None,
     ) -> None:
         self._engine = engine
         self._partial_window_s = partial_window_s
+        #: Declared as ``Capabilities.max_turn_s``; see :func:`parse_max_turn_s`.
+        self._max_turn_s = max_turn_s
 
     @property
     def capabilities(self) -> Capabilities:
@@ -346,6 +373,9 @@ class NemotronBackend:
             context=ContextConfig(text=True, keyterms=True, max_words=CONTEXT_MAX_WORDS),
             languages=LANGUAGES,
             default_language=DEFAULT_LANGUAGE,
+            # None unless the deployment sets NEMOTRON_STT_MAX_TURN_S (parse_max_turn_s). Batch
+            # cuts files into chunks no longer than this; realtime cuts turns here or earlier.
+            max_turn_s=self._max_turn_s,
         )
 
     async def open(

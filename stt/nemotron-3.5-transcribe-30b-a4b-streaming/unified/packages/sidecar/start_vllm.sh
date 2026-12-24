@@ -151,6 +151,53 @@ case "${DRAFT_ATTN_BACKEND}" in
         SPEC_CONFIG="${SPEC_CONFIG%\}},\"attention_backend\":\"${DRAFT_ATTN_BACKEND}\"}" ;;
     *) echo "NEMOTRON_DRAFT_ATTENTION_BACKEND must be empty, auto, TRITON_ATTN, FLASHINFER, FLASH_ATTN or FLEX_ATTENTION, got '${DRAFT_ATTN_BACKEND}'" >&2; exit 1 ;;
 esac
+# Engine envelope. The defaults are the streaming preset's latency-tuned values; the batch preset
+# (stt/nemotron-3.5-transcribe-30b-a4b/unified) sets batch-nvfp4's throughput envelope through
+# these, so the streaming argv is unchanged.
+# NEMOTRON_GPU_MEMORY_UTILIZATION (0.94), NEMOTRON_MAX_NUM_SEQS (192),
+# NEMOTRON_MAX_NUM_BATCHED_TOKENS (4096): passed as given.
+# NEMOTRON_KV_CACHE_DTYPE: unset or "" (default) passes no flag; auto, fp8 or bfloat16 passes
+# --kv-cache-dtype.
+# NEMOTRON_API_SERVER_COUNT: 1 (default) passes no flag; N > 1 runs N vLLM frontend processes
+# (HTTP, audio decode, NeMo processor) on one engine core.
+# NEMOTRON_ENCODER_CUDA_GRAPHS / NEMOTRON_ENCODER_COMPILE: 0 (default) passes no --hf-overrides.
+# As batch-nvfp4's start.sh: graphs=1 turns on NeMo Speech's EncoderGraphRunner, compile=1
+# (needs graphs) also torch.compiles every encoder block, and with compile on a .pth file in the
+# venv loads encoder_flex.py into every vLLM process to keep FlexAttention on its main Triton
+# kernel (inductor's flex_decoding kernel broke short-clip transcripts). The batch preset's
+# build_commands write that .pth: the venv is root-owned and the container can run as uid 60000,
+# so it cannot be written here. It reads NEMOTRON_ENCODER_COMPILE, exported below.
+GPU_UTIL="${NEMOTRON_GPU_MEMORY_UTILIZATION:-0.94}"
+[[ "${GPU_UTIL}" =~ ^0\.[0-9]+$ ]] || { echo "NEMOTRON_GPU_MEMORY_UTILIZATION must be a fraction like 0.90, got '${GPU_UTIL}'" >&2; exit 1; }
+MAX_SEQS="${NEMOTRON_MAX_NUM_SEQS:-192}"
+[[ "${MAX_SEQS}" =~ ^[1-9][0-9]*$ ]] || { echo "NEMOTRON_MAX_NUM_SEQS must be a positive integer, got '${MAX_SEQS}'" >&2; exit 1; }
+MAX_BATCHED="${NEMOTRON_MAX_NUM_BATCHED_TOKENS:-4096}"
+[[ "${MAX_BATCHED}" =~ ^[1-9][0-9]*$ ]] || { echo "NEMOTRON_MAX_NUM_BATCHED_TOKENS must be a positive integer, got '${MAX_BATCHED}'" >&2; exit 1; }
+ENGINE_ARGS=()
+KV_DTYPE="${NEMOTRON_KV_CACHE_DTYPE-}"
+case "${KV_DTYPE}" in
+    "") ;;
+    auto|fp8|bfloat16) ENGINE_ARGS+=(--kv-cache-dtype "${KV_DTYPE}") ;;
+    *) echo "NEMOTRON_KV_CACHE_DTYPE must be empty, auto, fp8 or bfloat16, got '${KV_DTYPE}'" >&2; exit 1 ;;
+esac
+API_SERVERS="${NEMOTRON_API_SERVER_COUNT:-1}"
+[[ "${API_SERVERS}" =~ ^[1-9][0-9]*$ ]] || { echo "NEMOTRON_API_SERVER_COUNT must be a positive integer, got '${API_SERVERS}'" >&2; exit 1; }
+[[ "${API_SERVERS}" == 1 ]] || ENGINE_ARGS+=(--api-server-count "${API_SERVERS}")
+ENCODER_GRAPHS="${NEMOTRON_ENCODER_CUDA_GRAPHS:-0}"
+ENCODER_COMPILE="${NEMOTRON_ENCODER_COMPILE:-0}"
+case "${ENCODER_GRAPHS}:${ENCODER_COMPILE}" in
+    0:0) ;;
+    1:0) ENGINE_ARGS+=(--hf-overrides '{"encoder_cuda_graphs":true}') ;;
+    1:1) ENGINE_ARGS+=(--hf-overrides '{"encoder_cuda_graphs":true,"encoder_compile":true}') ;;
+    *) echo "NEMOTRON_ENCODER_CUDA_GRAPHS and NEMOTRON_ENCODER_COMPILE must be 0 or 1 (compile needs graphs), got '${ENCODER_GRAPHS}' and '${ENCODER_COMPILE}'" >&2; exit 1 ;;
+esac
+ENCODER_FLEX_PTH="$("${VENV}/bin/python3" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/nemotron_encoder_flex.pth"
+if [[ "${ENCODER_COMPILE}" == 1 && ! -f "${ENCODER_FLEX_PTH}" ]]; then
+    echo "NEMOTRON_ENCODER_COMPILE=1 needs ${ENCODER_FLEX_PTH}, written by the batch preset's build_commands" >&2
+    exit 1
+fi
+export NEMOTRON_ENCODER_COMPILE="${ENCODER_COMPILE}"
+echo "engine: gpu_memory_utilization=${GPU_UTIL} max_num_seqs=${MAX_SEQS} max_num_batched_tokens=${MAX_BATCHED} kv_cache_dtype=${KV_DTYPE:-default} api_server_count=${API_SERVERS} encoder_cuda_graphs=${ENCODER_GRAPHS} encoder_compile=${ENCODER_COMPILE}" >&2
 echo "startup levers: attention_backend=${ATTN_BACKEND:-auto} draft_attention_backend=${DRAFT_ATTN_BACKEND:-auto} flashinfer_autotune=${AUTOTUNE} weight_prefetch=${PREFETCH} autotune_reuse=${REUSE} diag_restart_once=${DIAG_RESTART} diag_warmup_profile=${DIAG_PROFILE}" >&2
 apply_diag_profile
 
@@ -168,10 +215,10 @@ VLLM_ARGS=(
     --served-model-name nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B
     --trust-remote-code
     --dtype bfloat16
-    --gpu-memory-utilization 0.94
+    --gpu-memory-utilization "${GPU_UTIL}"
     --max-model-len 65536
-    --max-num-seqs 192
-    --max-num-batched-tokens 4096
+    --max-num-seqs "${MAX_SEQS}"
+    --max-num-batched-tokens "${MAX_BATCHED}"
     --enable-chunked-prefill
     --no-enable-prefix-caching
     --use-replayssm
@@ -185,6 +232,7 @@ VLLM_ARGS=(
     --speculative-config "${SPEC_CONFIG}"
     --default-chat-template-kwargs '{"enable_thinking":false}'
     --reasoning-parser nemotron_v3
+    "${ENGINE_ARGS[@]}"
     "${AUTOTUNE_ARGS[@]}"
     "${ATTN_ARGS[@]}"
     "${LOAD_ARGS[@]}"
