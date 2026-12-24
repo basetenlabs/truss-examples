@@ -1039,6 +1039,187 @@
           ]
         }
       ]
+    },
+    {
+      "event": "published_run",
+      "measured_at": "2026-12-24T02:52:43.430333Z",
+      "run_id": "run-08ea8079392e",
+      "config_digest": "8d88df16f4fd8f4ebd1dcf84dcca60116a7e031005d548a84c77a3ee01698f69",
+      "bench_code_sha": "0182cae98f667ff786f85be797d424d9fccb0097",
+      "listing": "baseten/nemotron-3-5-transcribe-30b-a4b-streaming",
+      "deployment_id": "322mx4v",
+      "hardware": {
+        "instance_type": "RTX-PRO-6000 - 1 RTX Pro 6000 GPU, 96GB VRAM",
+        "gpu_type": "RTX-PRO-6000",
+        "gpu_count": 1,
+        "replicas": 1
+      },
+      "cells": [
+        {
+          "bench": "data=pipecat",
+          "kind": "perf.stt_streaming",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt-stream@c1",
+              "ttft_p50_ms": -344.21346336603165,
+              "ttft_p90_ms": 425.6502464413643,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1154.7859273850918,
+              "e2e_latency_p90_ms": 1286.4892706274986,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.09967745521562175,
+              "error_rate": 0.0,
+              "audio_rtf_x": 0.97
+            },
+            {
+              "concurrency": 128,
+              "scenario": "stt-stream@c128",
+              "ttft_p50_ms": 3023.211320862174,
+              "ttft_p90_ms": 3929.0256556123495,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1731.245443224907,
+              "e2e_latency_p90_ms": 2182.2578590363264,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 6.767883475008514,
+              "error_rate": 0.0,
+              "audio_rtf_x": 65.76
+            }
+          ]
+        },
+        {
+          "bench": "data=pipecat,mode=server_vad",
+          "kind": "perf.stt_streaming",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt-stream@c1",
+              "ttft_p50_ms": 526.4079309999943,
+              "ttft_p90_ms": 1901.7904493957758,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 631.1755869537592,
+              "e2e_latency_p90_ms": 785.0332278758287,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.08440769209734605,
+              "error_rate": 0.0,
+              "audio_rtf_x": 0.82
+            },
+            {
+              "concurrency": 128,
+              "scenario": "stt-stream@c128",
+              "ttft_p50_ms": 1332.9190779477358,
+              "ttft_p90_ms": 2935.6673397123814,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 1210.8344919979572,
+              "e2e_latency_p90_ms": 1868.0421877652407,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 6.409664029851896,
+              "error_rate": 0.0,
+              "audio_rtf_x": 62.28
+            }
+          ]
+        },
+        {
+          "bench": "data=pipecat,mode=server_vad,chart",
+          "kind": "perf.stt_streaming",
+          "status": "succeeded",
+          "points": [
+            {
+              "concurrency": 1,
+              "scenario": "stt-stream@c1",
+              "ttft_p50_ms": 526.2071471661329,
+              "ttft_p90_ms": 1899.3507325649261,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 673.3202300965786,
+              "e2e_latency_p90_ms": 785.9956696629524,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.07512901210773586,
+              "error_rate": 0.0,
+              "audio_rtf_x": 0.73
+            },
+            {
+              "concurrency": 4,
+              "scenario": "stt-stream@c4",
+              "ttft_p50_ms": 590.517507866025,
+              "ttft_p90_ms": 1936.1844640225172,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 703.5886999219656,
+              "e2e_latency_p90_ms": 881.2427315860987,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.2978758807879017,
+              "error_rate": 0.0,
+              "audio_rtf_x": 2.89
+            },
+            {
+              "concurrency": 8,
+              "scenario": "stt-stream@c8",
+              "ttft_p50_ms": 630.7716965675354,
+              "ttft_p90_ms": 1970.237983390689,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 768.5857284814119,
+              "e2e_latency_p90_ms": 953.8391549140215,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 0.5854474518907633,
+              "error_rate": 0.0,
+              "audio_rtf_x": 5.69
+            },
+            {
+              "concurrency": 16,
+              "scenario": "stt-stream@c16",
+              "ttft_p50_ms": 653.6754872649908,
+              "ttft_p90_ms": 1998.5394477844238,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 798.3974479138851,
+              "e2e_latency_p90_ms": 1091.8162167072296,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 1.1089830422907412,
+              "error_rate": 0.0,
+              "audio_rtf_x": 10.78
+            },
+            {
+              "concurrency": 32,
+              "scenario": "stt-stream@c32",
+              "ttft_p50_ms": 711.3019526004791,
+              "ttft_p90_ms": 2076.1363059282303,
+              "tpot_p50_ms": 0.0,
+              "tpot_p90_ms": 0.0,
+              "e2e_latency_p50_ms": 892.9049838334322,
+              "e2e_latency_p90_ms": 1188.9706458896399,
+              "output_throughput_tps": 0.0,
+              "requests_per_second": 2.0646806451304527,
+              "error_rate": 0.0,
+              "audio_rtf_x": 20.06
+            }
+          ]
+        },
+        {
+          "bench": "quality",
+          "kind": "quality.stt_streaming",
+          "status": "succeeded",
+          "points": [
+            {
+              "task": "mu-bench-full:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.7743480597115174
+            },
+            {
+              "task": "pipecat:naive",
+              "error_rate": 0.0,
+              "accuracy": 0.9870236530880421
+            }
+          ]
+        }
+      ]
     }
   ]
 }
